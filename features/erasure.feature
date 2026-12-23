@@ -15,3 +15,13 @@ Feature: Removing a client leaves nothing that identifies them
     Then the response status is 204
     And no row of any table contains any of those details
     And the walk history still has those walks
+
+  Scenario: No table keeps a walker who closed their account
+    Given the walker "walker-anna" is signed in
+    And the walker has a client with recognisable details and a dog with recognisable details
+    And that dog has been on a completed walk, a cancelled walk and a rescheduled one, with recognisable notes
+    When the account is closed via closeAccount
+    Then the response status is 204
+    And no row of any table contains any of those details
+    And the walk history carries no row for the walker
+    And the only trace of the walker is the note that their account was closed

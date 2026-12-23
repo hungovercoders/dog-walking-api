@@ -174,7 +174,7 @@ Then("clearing the cautions with an empty list via updateDog leaves the dog with
 
 // --- archiving
 
-When("the dog is archived via archiveDog", async function (this: ApiWorld) {
+When(/^the dog (?:is|was) archived via archiveDog$/, async function (this: ApiWorld) {
   await this.call("POST", `/dogs/${this.currentDog!.dog_id}/archive`);
 });
 

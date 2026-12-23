@@ -50,6 +50,13 @@
       "when": 1798047911992,
       "tag": "0006_failed_events",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "6",
+      "when": 1798048967475,
+      "tag": "0007_undo_and_close_account",
+      "breakpoints": true
     }
   ]
 }

@@ -10,6 +10,7 @@ export const CHANNELS = {
   rescheduled: "walks.rescheduled.v1",
   completed: "walks.completed.v1",
   cancelled: "walks.cancelled.v1",
+  reopened: "walks.reopened.v1",
 } as const;
 
 export const TYPES = {
@@ -17,6 +18,7 @@ export const TYPES = {
   rescheduled: `${ORG}.walks.rescheduled.v1`,
   completed: `${ORG}.walks.completed.v1`,
   cancelled: `${ORG}.walks.cancelled.v1`,
+  reopened: `${ORG}.walks.reopened.v1`,
 } as const;
 
 export type WalkScheduledData = {
@@ -47,6 +49,16 @@ export type WalkCancelledData = {
   reason: string;
 };
 
+export type WalkReopenedData = {
+  walk_id: string;
+  walker_id: string;
+  scheduled_at: string;
+  reopened_at: string;
+  /** The completion or cancellation this undoes, and the status it had left. */
+  reversed_event_id: string;
+  reversed_status: "completed" | "cancelled";
+};
+
 export type Envelope<D> = {
   specversion: "1.0";
   id: string;
@@ -62,7 +74,8 @@ export type WalkEvent =
   | Envelope<WalkScheduledData>
   | Envelope<WalkRescheduledData>
   | Envelope<WalkCompletedData>
-  | Envelope<WalkCancelledData>;
+  | Envelope<WalkCancelledData>
+  | Envelope<WalkReopenedData>;
 
 export function envelope<D extends { walk_id: string }>(
   type: string,

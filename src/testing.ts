@@ -14,9 +14,11 @@ import {
   dogs,
   failed_events,
   outbox,
+  closed_accounts,
   test_flags,
   walk_cancelled_events,
   walk_completed_events,
+  walk_reopened_events,
   walk_rescheduled_events,
   walk_scheduled_events,
   walks,
@@ -29,6 +31,7 @@ const HISTORY = {
   walk_rescheduled_events,
   walk_completed_events,
   walk_cancelled_events,
+  walk_reopened_events,
 } as const;
 
 /** The walker the mock examples belong to - mocks/*.examples.yaml in the spec repo. */
@@ -38,6 +41,8 @@ export async function seedFixtures(d1: D1Database) {
   const db = database(d1);
   const w = FIXTURE_WALKER;
   await db.batch([
+    db.delete(closed_accounts),
+    db.delete(walk_reopened_events),
     db.delete(walk_cancelled_events),
     db.delete(walk_completed_events),
     db.delete(walk_rescheduled_events),
@@ -192,6 +197,20 @@ export const testRoutes = new Hono<AppEnv>()
         .run();
     }
     return c.json({ flags: body });
+  })
+  /** Let time pass for one walk: its lifecycle times move into the past. */
+  .post("/age", async (c) => {
+    const { walk_id, minutes } = (await c.req.json()) as { walk_id: string; minutes: number };
+    const db = database(c.env.DB);
+    const row = await db.select().from(walks).where(eq(walks.walk_id, walk_id)).get();
+    if (!row) return problem(c, 404, "unknown_walk", `No walk ${walk_id}`);
+    const earlier = (at: string | null) => at && new Date(Date.parse(at) - minutes * 60_000).toISOString();
+    await db
+      .update(walks)
+      .set({ started_at: earlier(row.started_at), completed_at: earlier(row.completed_at), cancelled_at: earlier(row.cancelled_at) })
+      .where(eq(walks.walk_id, walk_id))
+      .run();
+    return c.json({ aged: walk_id });
   })
   .post("/relay", async (c) => {
     try {
