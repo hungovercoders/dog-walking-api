@@ -13,7 +13,13 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # The same checks a pull request gets, on the commit about to ship. When one
+  # fails, neither the migrations nor the worker are touched.
+  ci:
+    uses: ./.github/workflows/ci.yml
+
   deploy:
+    needs: ci
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment: production
@@ -24,7 +30,6 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      - run: npm run typecheck
       # Secrets: CLOUDFLARE_API_TOKEN (Workers Scripts + D1 + Queues edit) and
       # CLOUDFLARE_ACCOUNT_ID. CLERK_SECRET_KEY is a Worker secret, set once with
       # `wrangler secret put CLERK_SECRET_KEY`. The D1 database is created once by
@@ -52,3 +57,10 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      # /readyz queries D1, so a worker that is up but cannot reach its database
+      # fails the run. Retried while the new version reaches every location.
+      - name: The deployed API answers and can reach its database
+        run: |
+          curl --fail-with-body --silent --show-error --max-time 10 \
+            --retry 10 --retry-delay 3 --retry-all-errors \
+            https://dog-walking-api.griff182uk.workers.dev/readyz
