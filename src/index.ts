@@ -8,6 +8,7 @@ import { problem } from "./problem";
 import { accountRoutes, forgetClosedAccounts } from "./routes/account";
 import { clientRoutes } from "./routes/clients";
 import { dogRoutes } from "./routes/dogs";
+import { seriesRoutes, topUpSeries } from "./routes/series";
 import { walkRoutes } from "./routes/walks";
 import { testRoutes } from "./testing";
 
@@ -40,13 +41,14 @@ app.use("/__test/*", async (c, next) => {
 });
 app.route("/__test", testRoutes);
 
-for (const prefix of ["/clients", "/dogs", "/walks", "/account"]) {
+for (const prefix of ["/clients", "/dogs", "/walks", "/series", "/account"]) {
   app.use(prefix, requireWalker);
   app.use(`${prefix}/*`, requireWalker);
 }
 app.route("/clients", clientRoutes);
 app.route("/dogs", dogRoutes);
 app.route("/walks", walkRoutes);
+app.route("/series", seriesRoutes);
 app.route("/account", accountRoutes);
 
 export default {
@@ -58,12 +60,14 @@ export default {
     await consume(database(env.DB), batch.messages);
   },
 
-  /** Cron: drain anything the request-time relay could not publish, replay the
+  /** Cron: make the repeating walks that have come due, drain anything the request-time relay could not publish, replay the
    * failed events someone asked for, alert on the rest, and tidy the outbox.
    * Each job runs whatever became of the others. */
   async scheduled(_event: ScheduledController, env: AppEnv["Bindings"], _ctx: ExecutionContext) {
     const db = database(env.DB);
     const jobs: Record<string, () => Promise<unknown>> = {
+      // Before the relay, which publishes the events of the walks it makes.
+      "repeating walks": () => topUpSeries(env.DB),
       "outbox relay": () => relayOutbox(db, env.EVENTS, env.AUTH_MODE === "test"),
       "failed event replay": () => replayFailures(db),
       alerts: () => raiseAlerts(db, env.ALERT_WEBHOOK_URL),

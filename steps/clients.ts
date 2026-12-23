@@ -1,7 +1,7 @@
 import { Given, Then, When } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
 import type { ApiWorld } from "./world.ts";
-import { carries, fieldList } from "./common.ts";
+import { carries, fieldList, ofLength, TOO_LONG, tooLong } from "./common.ts";
 
 Given("the walker has a client {string}", async function (this: ApiWorld, name: string) {
   await this.createClient(name);
@@ -46,6 +46,7 @@ When(/^the walker adds a client with (.+) via createClient$/, async function (th
   else if (problem === "an email that is not an email address") payload.email = "not-an-email";
   else if (problem === "an empty phone, address and notes") Object.assign(payload, { phone: "", address: "", notes: "" });
   else if (problem === "a vet and an emergency contact") Object.assign(payload, CONTACTS);
+  else if (TOO_LONG.test(problem)) Object.assign(payload, tooLong(problem));
   else assert.fail(`unknown problem: ${problem}`);
   await this.call("POST", "/clients", payload);
 });
@@ -222,4 +223,28 @@ Then("the walk can still be fetched via getWalk, with no notes and no completion
   assert.equal(walk.status, "completed");
   assert.equal(walk.notes, undefined);
   assert.equal(walk.completion_notes, undefined);
+});
+
+When("the walker fills in every field of a client as far as it goes via createClient", async function (this: ApiWorld) {
+  const limits = {
+    name: 100,
+    email: 254,
+    phone: 32,
+    address: 500,
+    notes: 4000,
+    vet_name: 100,
+    vet_phone: 32,
+    emergency_contact_name: 100,
+    emergency_contact_phone: 32,
+  };
+  this.given = Object.fromEntries(Object.entries(limits).map(([field, length]) => [field, ofLength(field, length)]));
+  await this.call("POST", "/clients", this.given);
+  this.currentClient = this.last.body;
+});
+
+Then("the client can be fetched with all of it via getClient", async function (this: ApiWorld) {
+  await this.call("GET", `/clients/${this.currentClient!.client_id}`);
+  this.expectStatus(200, "fetching the client");
+  const { client_id: _id, created_at: _at, ...rest } = this.last.body!;
+  assert.deepEqual(rest, this.given);
 });

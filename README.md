@@ -68,6 +68,21 @@ start, completion or cancellation into the past). `TEST_DEFAULT_WALKER` lets a
 runner that cannot send headers (Microcks) act as the fixtures' walker; it
 is ignored outside test mode.
 
+## Repeating walks
+
+A series (`src/routes/series.ts`) books ordinary walks: rows of `walks` with its
+`series_id` and, in `occurrence_date`, the day of the series each is for. That day
+is unique in a series, so no day gets two walks. `src/series.ts` works out which
+walks there should be, and `src/calendar.ts` turns a time on the walker's clock
+into an instant, clock changes included.
+
+Walks are made 8 weeks ahead. The cron job makes those that have come due, a few
+series at a time; `made_through` is the last day it has dealt with. Every change to
+a series gives it a new `revision`, and the walks and events are written in the
+same batch only if that revision went in, so a change and the cron job cannot
+both act on the same series. A walk changed on its own is marked `changed_alone`
+and no longer follows the series.
+
 ## Events
 
 Every state change that promises an event writes the aggregate row and an

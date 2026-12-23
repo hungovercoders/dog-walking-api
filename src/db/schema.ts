@@ -1,4 +1,4 @@
-import { index, integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
+import { index, integer, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
 
 // Column names are the contract's lower_snake_case attribute names, so a
 // row is already API-shaped and a history row mirrors its ODCS column.
@@ -49,6 +49,13 @@ export const walks = sqliteTable(
   {
     walk_id: text().primaryKey(),
     walker_id: text().notNull(),
+    /** The series it was made for. */
+    series_id: text(),
+    /** Which day of the series it is the walk of, wherever it was moved to: no
+     * second walk is made for that day. NULL once the series gave the day up. */
+    occurrence_date: text(),
+    /** 1 when it no longer follows changes to its series. */
+    changed_alone: integer().notNull().default(0),
     scheduled_at: text().notNull(),
     duration_minutes: integer().notNull(),
     /** JSON array of dog ids - the contract's dog_ids. */
@@ -71,7 +78,38 @@ export const walks = sqliteTable(
     last_event_id: text(),
     created_at: text().notNull(),
   },
-  (t) => [index("walks_walker_scheduled").on(t.walker_id, t.scheduled_at)],
+  (t) => [
+    index("walks_walker_scheduled").on(t.walker_id, t.scheduled_at),
+    uniqueIndex("walks_series_day").on(t.series_id, t.occurrence_date),
+  ],
+);
+
+/** A walk that repeats every week. Its walks are rows of `walks`. */
+export const series = sqliteTable(
+  "series",
+  {
+    series_id: text().primaryKey(),
+    walker_id: text().notNull(),
+    /** JSON array of weekday names, monday first. */
+    weekdays: text().notNull(),
+    start_time: text().notNull(),
+    time_zone: text().notNull(),
+    duration_minutes: integer().notNull(),
+    dog_ids: text().notNull(),
+    notes: text(),
+    start_date: text().notNull(),
+    end_date: text(),
+    /** The end of end_date in time_zone, to compare with the clock in SQL. */
+    ends_at: text(),
+    /** JSON array of {from, to}: apart, and in order. */
+    pauses: text().notNull(),
+    /** The last day whose walk, if it has one, has been made. */
+    made_through: text().notNull(),
+    /** New with every change, so two at once cannot both apply. */
+    revision: text().notNull(),
+    created_at: text().notNull(),
+  },
+  (t) => [index("series_walker").on(t.walker_id), index("series_made_through").on(t.made_through)],
 );
 
 /** Transactional outbox: written in the same D1 batch as the aggregate

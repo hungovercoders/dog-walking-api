@@ -20,6 +20,8 @@ export class ApiWorld extends World {
   currentClient: Json | null = null;
   currentDog: Json | null = null;
   currentWalk: Json | null = null;
+  series: Json | null = null;
+  seriesByDog = new Map<string, Json>();
   /** What the last create request asked for, to compare against the reply. */
   given: Json = {};
   /** Values the last update sent. */

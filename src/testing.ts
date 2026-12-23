@@ -14,6 +14,7 @@ import {
   dogs,
   failed_events,
   outbox,
+  series,
   closed_accounts,
   test_flags,
   walk_cancelled_events,
@@ -24,6 +25,7 @@ import {
   walks,
 } from "./db/schema";
 import { relayOutbox } from "./events/outbox";
+import { topUpSeries } from "./routes/series";
 import { problem } from "./problem";
 
 const HISTORY = {
@@ -50,6 +52,7 @@ export async function seedFixtures(d1: D1Database) {
     db.delete(failed_events),
     db.delete(outbox),
     db.delete(walks),
+    db.delete(series),
     db.delete(dogs),
     db.delete(clients),
     db.delete(test_flags),
@@ -109,6 +112,26 @@ export async function seedFixtures(d1: D1Database) {
         created_at: "2026-08-01T09:05:00.000Z",
       },
     ]),
+    // Far ahead, as in the examples, so that no walk of theirs is ever due.
+    db.insert(series).values(
+      [
+        { series_id: "99990000-0000-4000-8000-000000000001", weekdays: JSON.stringify(["monday", "wednesday"]) },
+        { series_id: "99990000-0000-4000-8000-000000000002", weekdays: JSON.stringify(["friday"]) },
+      ].map((row) => ({
+        ...row,
+        walker_id: w,
+        start_time: "09:00",
+        time_zone: "Europe/London",
+        duration_minutes: 45,
+        dog_ids: JSON.stringify(["22222222-2222-4222-8222-222222222222"]),
+        notes: "Key safe by the back door",
+        start_date: "2030-01-07",
+        pauses: "[]",
+        made_through: "2030-03-03",
+        revision: "fixture",
+        created_at: "2026-12-01T18:00:00.000Z",
+      })),
+    ),
     db.insert(walks).values([
       {
         walk_id: "33333333-3333-4333-8333-333333333333",
@@ -211,6 +234,13 @@ export const testRoutes = new Hono<AppEnv>()
       .where(eq(walks.walk_id, walk_id))
       .run();
     return c.json({ aged: walk_id });
+  })
+  /** What the cron job does for the series, as if it were `now`. */
+  .post("/top-up", async (c) => {
+    const { now } = (await c.req.json()) as { now: string };
+    let topped = 0;
+    for (let n = -1; n !== 0; topped += n) n = await topUpSeries(c.env.DB, now);
+    return c.json({ topped });
   })
   .post("/relay", async (c) => {
     try {

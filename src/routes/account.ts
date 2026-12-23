@@ -8,6 +8,7 @@ import {
   dogs,
   failed_events,
   outbox,
+  series,
   walk_cancelled_events,
   walk_completed_events,
   walk_reopened_events,
@@ -38,6 +39,7 @@ export async function closeAccount(db: Database, walkerId: string, now: string):
     db.delete(outbox).where(sql`json_extract(${outbox.envelope}, '$.data.walker_id') = ${walkerId}`),
     db.delete(failed_events).where(sql`json_extract(${failed_events.envelope}, '$.data.walker_id') = ${walkerId}`),
     db.delete(walks).where(eq(walks.walker_id, walkerId)),
+    db.delete(series).where(eq(series.walker_id, walkerId)),
     db.delete(dogs).where(eq(dogs.walker_id, walkerId)),
     db.delete(clients).where(eq(clients.walker_id, walkerId)),
   ]);

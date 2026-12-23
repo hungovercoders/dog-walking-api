@@ -1,7 +1,7 @@
 import { Given, Then, When } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
 import type { ApiWorld } from "./world.ts";
-import { carries, fieldList } from "./common.ts";
+import { carries, fieldList, TOO_LONG, tooLong } from "./common.ts";
 
 Given("the client has a dog {string}", async function (this: ApiWorld, name: string) {
   await this.createDog(name, this.currentClient!);
@@ -40,6 +40,7 @@ When(/^the walker adds a dog with (.+) via createDog$/, async function (this: Ap
   } else if (problem === "a caution that is not on the list") payload.cautions = ["fluffy"];
   else if (problem === "the same caution twice") payload.cautions = ["senior", "senior"];
   else if (/^the cautions? "/.test(problem)) payload.cautions = quoted(problem);
+  else if (TOO_LONG.test(problem)) Object.assign(payload, tooLong(problem));
   else assert.fail(`unknown problem: ${problem}`);
   await this.call("POST", "/dogs", payload);
   if (this.last.status === 201) this.currentDog = this.last.body;

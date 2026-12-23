@@ -25,7 +25,7 @@ function holding(world: ApiWorld, tables: Record<string, Json[]>): string[] {
 }
 
 Given("the walker has a client with recognisable details and a dog with recognisable details", async function (this: ApiWorld) {
-  const details = Object.fromEntries(CLIENT_FIELDS.map((f) => [f, mark(this, f)]));
+  const details = Object.fromEntries(CLIENT_FIELDS.map((f) => [f, f.endsWith("phone") ? marker(this) : mark(this, f)]));
   const client = await this.createClient("Alice Ahmed", { ...details, email: `${marker(this)}@example.com` });
   await this.createDog("Biscuit", client, { name: mark(this, "dog"), breed: mark(this, "breed"), notes: mark(this, "dog-notes") });
 });

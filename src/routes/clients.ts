@@ -4,20 +4,20 @@ import { z } from "zod";
 import type { AppEnv } from "../env";
 import { database } from "../db";
 import { clients } from "../db/schema";
+import { LIMITS, name, notes, text } from "../limits";
 import { emptyAsNull, nowIso, problem, scoped } from "../problem";
 import { includeArchived, parseBody } from "../validate";
 
-const name = z.string().trim().min(1, "name must not be blank");
-const email = z.email("email must be an email address");
+const email = z.email("email must be an email address").max(LIMITS.email, `email must be at most ${LIMITS.email} characters`);
 
 const details = {
-  phone: z.string().optional(),
-  address: z.string().optional(),
-  notes: z.string().optional(),
-  vet_name: z.string().optional(),
-  vet_phone: z.string().optional(),
-  emergency_contact_name: z.string().optional(),
-  emergency_contact_phone: z.string().optional(),
+  phone: text(LIMITS.phone).optional(),
+  address: text(LIMITS.address).optional(),
+  notes: notes.optional(),
+  vet_name: text(LIMITS.name).optional(),
+  vet_phone: text(LIMITS.phone).optional(),
+  emergency_contact_name: text(LIMITS.name).optional(),
+  emergency_contact_phone: text(LIMITS.phone).optional(),
 };
 const CreateClient = z.strictObject({ name, email: email.optional(), ...details });
 const UpdateClient = z.strictObject({
@@ -36,6 +36,14 @@ const CLIENTS_WALK = `(EXISTS (SELECT 1 FROM json_each(walks.client_ids) AS c WH
 const NO_OPEN_WALK = `NOT EXISTS (SELECT 1 FROM walks WHERE walks.walker_id = ?2
   AND walks.status IN ('scheduled', 'in_progress') AND ${CLIENTS_WALK})`;
 
+/** SQL: the series is for a dog of client ?1 (walker ?2). */
+const CLIENTS_SERIES = `series.walker_id = ?2 AND EXISTS (SELECT 1 FROM json_each(series.dog_ids) AS booked
+  JOIN dogs ON dogs.dog_id = booked.value WHERE dogs.client_id = ?1)`;
+
+/** SQL: none of client ?1's dogs is booked on anything still to happen. */
+const NOT_BOOKED = `${NO_OPEN_WALK} AND NOT EXISTS (SELECT 1 FROM series WHERE ${CLIENTS_SERIES}
+  AND (series.ends_at IS NULL OR series.ends_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now')))`;
+
 function notFound(c: Context<AppEnv>) {
   return problem(c, 404, "client_not_found", `No client ${c.req.param("client_id")}`);
 }
@@ -48,8 +56,11 @@ function loadClient(c: Context<AppEnv>) {
     .get();
 }
 
-function hasOpenWalks(c: Context<AppEnv>) {
-  return problem(c, 409, "dog_has_open_walks", "One of this client's dogs is booked on an open walk; complete or cancel it first.");
+async function stillBooked(c: Context<AppEnv>) {
+  const free = await c.env.DB.prepare(`SELECT ${NO_OPEN_WALK} AS ok`).bind(c.req.param("client_id"), c.get("walkerId")).first<{ ok: number }>();
+  return free?.ok
+    ? problem(c, 409, "dog_has_series", "One of this client's dogs has a repeating walk; end it first.")
+    : problem(c, 409, "dog_has_open_walks", "One of this client's dogs is booked on an open walk; complete or cancel it first.");
 }
 
 export const clientRoutes = new Hono<AppEnv>()
@@ -116,15 +127,15 @@ export const clientRoutes = new Hono<AppEnv>()
     const [, archived] = await c.env.DB.batch([
       c.env.DB.prepare(
         `UPDATE dogs SET archived_at = ?3 WHERE client_id = ?1 AND walker_id = ?2 AND archived_at IS NULL
-           AND EXISTS (SELECT 1 FROM clients WHERE client_id = ?1 AND archived_at IS NULL) AND ${NO_OPEN_WALK}`,
+           AND EXISTS (SELECT 1 FROM clients WHERE client_id = ?1 AND archived_at IS NULL) AND ${NOT_BOOKED}`,
       ).bind(clientId, walkerId, now),
       c.env.DB.prepare(
-        `UPDATE clients SET archived_at = ?3 WHERE client_id = ?1 AND walker_id = ?2 AND archived_at IS NULL AND ${NO_OPEN_WALK}`,
+        `UPDATE clients SET archived_at = ?3 WHERE client_id = ?1 AND walker_id = ?2 AND archived_at IS NULL AND ${NOT_BOOKED}`,
       ).bind(clientId, walkerId, now),
     ]);
     const row = await loadClient(c);
     if (!row) return notFound(c);
-    if (!archived?.meta.changes && row.archived_at === null) return hasOpenWalks(c);
+    if (!archived?.meta.changes && row.archived_at === null) return stillBooked(c);
     return c.json(scoped(row));
   })
   .post("/:client_id/restore", async (c) => {
@@ -144,14 +155,15 @@ export const clientRoutes = new Hono<AppEnv>()
     // One batch, so a walk booked meanwhile cannot slip between check and
     // delete. What was written about the client's walks goes with them: it can
     // describe their home (clients ADR-002).
-    const [, deleted] = await c.env.DB.batch([
+    const [, , deleted] = await c.env.DB.batch([
       c.env.DB.prepare(
         `UPDATE walks SET notes = NULL, completion_notes = NULL WHERE walker_id = ?2 AND ${CLIENTS_WALK}
            AND EXISTS (SELECT 1 FROM clients WHERE client_id = ?1 AND walker_id = ?2)
-           AND ${NO_OPEN_WALK}`,
+           AND ${NOT_BOOKED}`,
       ).bind(...ids),
-      c.env.DB.prepare(`DELETE FROM clients WHERE client_id = ?1 AND walker_id = ?2 AND ${NO_OPEN_WALK}`).bind(...ids),
+      c.env.DB.prepare(`UPDATE series SET notes = NULL WHERE ${CLIENTS_SERIES} AND ${NOT_BOOKED}`).bind(...ids),
+      c.env.DB.prepare(`DELETE FROM clients WHERE client_id = ?1 AND walker_id = ?2 AND ${NOT_BOOKED}`).bind(...ids),
     ]);
     if (deleted?.meta.changes) return c.body(null, 204);
-    return (await loadClient(c)) ? hasOpenWalks(c) : notFound(c);
+    return (await loadClient(c)) ? stillBooked(c) : notFound(c);
   });

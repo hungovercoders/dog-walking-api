@@ -4,10 +4,11 @@ import { z } from "zod";
 import type { AppEnv } from "../env";
 import { database } from "../db";
 import { clients, dogs } from "../db/schema";
+import { LIMITS, name, notes, text } from "../limits";
 import { emptyAsNull, nowIso, problem, scoped } from "../problem";
 import { includeArchived, parseBody } from "../validate";
 
-const name = z.string().trim().min(1, "name must not be blank");
+const breed = text(LIMITS.name);
 // "Today" is the walker's today, and the furthest-ahead zone (UTC+14) is up
 // to a day ahead of UTC, so the latest acceptable date is tomorrow in UTC.
 const dateOfBirth = z.iso.date("date_of_birth must be a date (YYYY-MM-DD)").refine(
@@ -23,16 +24,16 @@ const cautions = z
 const CreateDog = z.strictObject({
   client_id: z.uuid("client_id must be a uuid"),
   name,
-  breed: z.string().optional(),
+  breed: breed.optional(),
   date_of_birth: dateOfBirth.optional(),
-  notes: z.string().optional(),
+  notes: notes.optional(),
   cautions: cautions.optional(),
 });
 const UpdateDog = z.strictObject({
   name: name.optional(),
-  breed: z.string().optional(),
+  breed: breed.optional(),
   date_of_birth: z.union([dateOfBirth, z.literal("")]).optional(),
-  notes: z.string().optional(),
+  notes: notes.optional(),
   cautions: cautions.optional(),
 });
 
@@ -59,13 +60,22 @@ function loadDog(c: Context<AppEnv>) {
     .get();
 }
 
-function hasOpenWalks(c: Context<AppEnv>) {
-  return problem(c, 409, "dog_has_open_walks", "This dog is booked on an open walk; complete or cancel it first.");
-}
-
 /** SQL: dog ?1 is on no open walk of walker ?2. */
 const NO_OPEN_WALK = `NOT EXISTS (SELECT 1 FROM walks, json_each(walks.dog_ids) AS booked
   WHERE booked.value = ?1 AND walks.walker_id = ?2 AND walks.status IN ('scheduled', 'in_progress'))`;
+
+/** SQL: dog ?1 is booked on nothing still to happen: no open walk, and no
+ * series that has not ended. */
+const NOT_BOOKED = `${NO_OPEN_WALK} AND NOT EXISTS (SELECT 1 FROM series, json_each(series.dog_ids) AS booked
+  WHERE booked.value = ?1 AND series.walker_id = ?2
+    AND (series.ends_at IS NULL OR series.ends_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now')))`;
+
+async function stillBooked(c: Context<AppEnv>) {
+  const free = await c.env.DB.prepare(`SELECT ${NO_OPEN_WALK} AS ok`).bind(c.req.param("dog_id"), c.get("walkerId")).first<{ ok: number }>();
+  return free?.ok
+    ? problem(c, 409, "dog_has_series", "This dog has a repeating walk; end it first.")
+    : problem(c, 409, "dog_has_open_walks", "This dog is booked on an open walk; complete or cancel it first.");
+}
 
 export const dogRoutes = new Hono<AppEnv>()
   .get("/", async (c) => {
@@ -138,13 +148,13 @@ export const dogRoutes = new Hono<AppEnv>()
   .post("/:dog_id/archive", async (c) => {
     // One statement, so a walk booked meanwhile cannot slip between check and change.
     await c.env.DB.prepare(
-      `UPDATE dogs SET archived_at = ?3 WHERE dog_id = ?1 AND walker_id = ?2 AND archived_at IS NULL AND ${NO_OPEN_WALK}`,
+      `UPDATE dogs SET archived_at = ?3 WHERE dog_id = ?1 AND walker_id = ?2 AND archived_at IS NULL AND ${NOT_BOOKED}`,
     )
       .bind(c.req.param("dog_id"), c.get("walkerId"), nowIso())
       .run();
     const row = await loadDog(c);
     if (!row) return notFound(c);
-    return row.archived_at === null ? hasOpenWalks(c) : c.json(toApi(row));
+    return row.archived_at === null ? stillBooked(c) : c.json(toApi(row));
   })
   .post("/:dog_id/restore", async (c) => {
     await c.env.DB.prepare(
@@ -162,9 +172,9 @@ export const dogRoutes = new Hono<AppEnv>()
   })
   .delete("/:dog_id", async (c) => {
     // One statement, so a walk booked meanwhile cannot slip between check and delete.
-    const result = await c.env.DB.prepare(`DELETE FROM dogs WHERE dog_id = ?1 AND walker_id = ?2 AND ${NO_OPEN_WALK}`)
+    const result = await c.env.DB.prepare(`DELETE FROM dogs WHERE dog_id = ?1 AND walker_id = ?2 AND ${NOT_BOOKED}`)
       .bind(c.req.param("dog_id"), c.get("walkerId"))
       .run();
     if (result.meta.changes > 0) return c.body(null, 204);
-    return (await loadDog(c)) ? hasOpenWalks(c) : notFound(c);
+    return (await loadDog(c)) ? stillBooked(c) : notFound(c);
   });

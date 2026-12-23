@@ -1,6 +1,8 @@
 import { and, asc, eq, inArray, isNull, lt, or, sql } from "drizzle-orm";
+import type { Context } from "hono";
 import type { Database } from "../db";
 import { outbox, test_flags } from "../db/schema";
+import type { AppEnv } from "../env";
 import type { Envelope } from "./cloudevents";
 
 const PAGE = 50;
@@ -126,6 +128,15 @@ export async function relayOutbox(db: Database, queue: Queue, testMode: boolean)
     if (published.length === 0) break;
   }
   return sent;
+}
+
+/** Publish after the response is sent; the cron job makes up for a failure. */
+export function relayLater(c: Context<AppEnv>, db: Database) {
+  c.executionCtx.waitUntil(
+    relayOutbox(db, c.env.EVENTS, c.env.AUTH_MODE === "test").catch((err) =>
+      console.warn("outbox relay deferred:", err instanceof Error ? err.message : err),
+    ),
+  );
 }
 
 type OutboxRow = typeof outbox.$inferSelect;
