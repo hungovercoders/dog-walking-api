@@ -22,11 +22,12 @@ export function present<T extends Record<string, unknown>>(row: T): Partial<T> {
   return out as Partial<T>;
 }
 
-/** PATCH semantics: a field left out is unchanged, an empty string clears
- * an optional field (stored as NULL, so it is absent from responses). */
-export function clearingEmpty<T extends Record<string, unknown>>(patch: T): { [K in keyof T]: T[K] | null } {
+/** Empty text in an optional field is no value, stored as NULL so it is
+ * absent from responses. On create that is the same as leaving the field
+ * out; in a PATCH, where a field left out is unchanged, it clears it. */
+export function emptyAsNull<T extends Record<string, unknown>>(fields: T): { [K in keyof T]: T[K] | null } {
   const out: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(patch)) out[k] = v === "" ? null : v;
+  for (const [k, v] of Object.entries(fields)) out[k] = v === "" ? null : v;
   return out as { [K in keyof T]: T[K] | null };
 }
 

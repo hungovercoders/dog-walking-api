@@ -3,6 +3,7 @@ import { present } from "../src/problem";
 import { envelope, SOURCE, TYPES } from "../src/events/cloudevents";
 import { outboxRow } from "../src/events/outbox";
 import { resolveWalker } from "../src/auth";
+import { movedBooking } from "../src/routes/walks";
 
 describe("present", () => {
   it("drops null and undefined members so optional contract fields are absent", () => {
@@ -59,5 +60,20 @@ describe("test-mode auth", () => {
     expect(warn.mock.calls[0][0]).toContain("auth: rejected a session token");
     expect(warn.mock.calls[0][0]).not.toContain(token);
     warn.mockRestore();
+  });
+});
+
+describe("movedBooking", () => {
+  const row = { scheduled_at: "2026-12-24T09:00:00.000Z", duration_minutes: 45, dog_ids: '["a","b"]' };
+  it("is null when the patch says what the walk already has", () => {
+    expect(movedBooking(row, {})).toBeNull();
+    // The same instant in another offset, and the same dogs in another order.
+    expect(
+      movedBooking(row, { scheduled_at: "2026-12-24T10:00:00+01:00", duration_minutes: 45, dog_ids: ["b", "a", "a"] }),
+    ).toBeNull();
+  });
+  it("carries only what changed", () => {
+    expect(movedBooking(row, { duration_minutes: 45, dog_ids: ["a"] })).toEqual({ dog_ids: '["a"]' });
+    expect(movedBooking(row, { scheduled_at: "2026-12-24T10:00:00Z" })).toEqual({ scheduled_at: "2026-12-24T10:00:00.000Z" });
   });
 });

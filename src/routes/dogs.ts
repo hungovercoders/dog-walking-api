@@ -4,7 +4,7 @@ import { z } from "zod";
 import type { AppEnv } from "../env";
 import { database } from "../db";
 import { clients, dogs } from "../db/schema";
-import { clearingEmpty, nowIso, problem, scoped } from "../problem";
+import { emptyAsNull, nowIso, problem, scoped } from "../problem";
 import { parseBody } from "../validate";
 
 const name = z.string().trim().min(1, "name must not be blank");
@@ -58,7 +58,11 @@ export const dogRoutes = new Hono<AppEnv>()
     const row = {
       dog_id: crypto.randomUUID(),
       walker_id: c.get("walkerId"),
-      ...body.value,
+      client_id: body.value.client_id,
+      name: body.value.name,
+      breed: body.value.breed || null,
+      date_of_birth: body.value.date_of_birth ?? null,
+      notes: body.value.notes || null,
       created_at: nowIso(),
     };
     await db.insert(dogs).values(row).run();
@@ -82,7 +86,7 @@ export const dogRoutes = new Hono<AppEnv>()
     // An empty patch still has to answer with the row, so touch a column it already has.
     const row = await db
       .update(dogs)
-      .set(Object.keys(body.value).length > 0 ? (clearingEmpty(body.value) as Partial<typeof dogs.$inferInsert>) : { dog_id: c.req.param("dog_id") })
+      .set(Object.keys(body.value).length > 0 ? (emptyAsNull(body.value) as Partial<typeof dogs.$inferInsert>) : { dog_id: c.req.param("dog_id") })
       .where(where)
       .returning()
       .get();

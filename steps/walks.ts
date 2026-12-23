@@ -201,3 +201,42 @@ When("the walk's notes are cleared with an empty string via updateWalk", async f
   assert.ok(this.currentWalk!.notes, "the walk had notes to clear");
   await this.call("PATCH", `/walks/${this.currentWalk!.walk_id}`, { notes: "" });
 });
+
+When(/^the walk's (scheduled_at|duration_minutes|dog_ids) is changed to a new value via updateWalk$/, async function (this: ApiWorld, field: string) {
+  this.before = this.currentWalk;
+  const values: Record<string, unknown> = {
+    scheduled_at: new Date(Date.now() + 3 * 86_400_000).toISOString(),
+    duration_minutes: 60,
+    dog_ids: [(await this.ensureDog("Rex")).dog_id],
+  };
+  this.updated = { [field]: values[field] };
+  await this.call("PATCH", `/walks/${this.before!.walk_id}`, this.updated);
+});
+
+When(
+  /^the walk is updated with (new notes only|the scheduled_at, duration_minutes and dog_ids it already has) via updateWalk$/,
+  async function (this: ApiWorld, update: string) {
+    const { walk_id, scheduled_at, duration_minutes, dog_ids } = this.currentWalk!;
+    const payload = update === "new notes only" ? { notes: "Use the side gate" } : { scheduled_at, duration_minutes, dog_ids };
+    await this.call("PATCH", `/walks/${walk_id}`, payload);
+  },
+);
+
+When("the walk is rescheduled twice via updateWalk", async function (this: ApiWorld) {
+  this.before = this.currentWalk;
+  for (const days of [3, 4]) {
+    await this.call("PATCH", `/walks/${this.currentWalk!.walk_id}`, {
+      scheduled_at: new Date(Date.now() + days * 86_400_000).toISOString(),
+    });
+    this.expectStatus(200, "rescheduling the walk");
+  }
+});
+
+When("the walker schedules a walk for {string} with empty notes via scheduleWalk", async function (this: ApiWorld, dog: string) {
+  await this.call("POST", "/walks", {
+    scheduled_at: new Date(Date.now() + 86_400_000).toISOString(),
+    duration_minutes: 30,
+    dog_ids: [(await this.ensureDog(dog)).dog_id],
+    notes: "",
+  });
+});

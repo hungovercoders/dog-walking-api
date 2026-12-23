@@ -46,6 +46,8 @@ export const walks = sqliteTable(
     dog_ids: text().notNull(),
     status: text().notNull(),
     notes: text(),
+    /** How the walk went; `notes` is the booking's. Only on a completed walk. */
+    completion_notes: text(),
     started_at: text(),
     completed_at: text(),
     cancelled_at: text(),
@@ -98,6 +100,14 @@ const envelopeColumns = {
 
 export const walk_scheduled_events = sqliteTable("walk_scheduled_events", {
   ...envelopeColumns,
+  duration_minutes: integer().notNull(),
+  dog_ids: text().notNull(),
+});
+
+/** One row per change of time, length or dogs, so a walk can have several. */
+export const walk_rescheduled_events = sqliteTable("walk_rescheduled_events", {
+  ...envelopeColumns,
+  previous_scheduled_at: text().notNull(),
   duration_minutes: integer().notNull(),
   dog_ids: text().notNull(),
 });

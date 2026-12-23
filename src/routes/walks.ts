@@ -23,8 +23,8 @@ const ScheduleWalk = z.strictObject({
   dog_ids: dogIds,
   notes: z.string().optional(),
 });
-const UpdateWalk = ScheduleWalk.partial();
-const CompleteWalk = z.strictObject({ notes: z.string().optional() });
+const UpdateWalk = ScheduleWalk.partial().extend({ completion_notes: z.string().optional() });
+const CompleteWalk = z.strictObject({ notes: z.string().optional(), completion_notes: z.string().optional() });
 const CancelWalk = z.strictObject({
   reason: z.enum(REASONS, { message: `reason must be one of ${REASONS.join(", ")}` }),
 });
@@ -41,6 +41,29 @@ function utc(iso: string): string {
   return new Date(iso).toISOString();
 }
 
+/** The parts of a booking whose change is a WalkRescheduled event, as far as
+ * `patch` gives them a value `row` does not already have; null when it does
+ * not. The same dogs in another order are the same booking. */
+export function movedBooking(
+  row: Pick<WalkRow, "scheduled_at" | "duration_minutes" | "dog_ids">,
+  patch: { scheduled_at?: string; duration_minutes?: number; dog_ids?: string[] },
+): Partial<Pick<WalkRow, "scheduled_at" | "duration_minutes" | "dog_ids">> | null {
+  const moved: Partial<Pick<WalkRow, "scheduled_at" | "duration_minutes" | "dog_ids">> = {};
+  if (patch.scheduled_at !== undefined && utc(patch.scheduled_at) !== row.scheduled_at) {
+    moved.scheduled_at = utc(patch.scheduled_at);
+  }
+  if (patch.duration_minutes !== undefined && patch.duration_minutes !== row.duration_minutes) {
+    moved.duration_minutes = patch.duration_minutes;
+  }
+  if (patch.dog_ids !== undefined) {
+    const before = new Set(JSON.parse(row.dog_ids) as string[]);
+    const after = new Set(patch.dog_ids);
+    if (after.size !== before.size || [...after].some((id) => !before.has(id))) {
+      moved.dog_ids = JSON.stringify([...after]);
+    }
+  }
+  return Object.keys(moved).length > 0 ? moved : null;
+}
 
 const dialect = new SQLiteSyncDialect();
 
@@ -89,13 +112,14 @@ function relayLater(c: Context<AppEnv>, db: Database) {
   );
 }
 
-/** Apply a lifecycle change and commit its event in one D1 batch.
+/** Apply a change that has an event and commit its event in one D1 batch.
  *
  * The UPDATE is a compare-and-swap on everything the event reports about
  * the walk as it was read, so the event can never describe a stale walk,
  * and the outbox INSERT ... SELECT is keyed on last_event_id so only the
- * change that stuck commits an event. Returns the walk as it now stands,
- * or null when the walk changed since it was read. */
+ * change that stuck commits an event. `condition` is anything else that
+ * must hold for the change to be made. Returns the walk as it now stands,
+ * or null when the walk changed since it was read or `condition` failed. */
 async function transition(
   c: Context<AppEnv>,
   db: Database,
@@ -103,6 +127,7 @@ async function transition(
   changes: Partial<WalkRow>,
   channel: string,
   event: ReturnType<typeof envelope>,
+  condition?: SQL,
 ): Promise<WalkRow | null> {
   const ob = outboxRow(channel, event);
   const update = db
@@ -116,6 +141,7 @@ async function transition(
         eq(walks.duration_minutes, row.duration_minutes),
         eq(walks.dog_ids, row.dog_ids),
         row.started_at === null ? isNull(walks.started_at) : eq(walks.started_at, row.started_at),
+        condition,
       ),
     )
     .toSQL();
@@ -205,7 +231,8 @@ export const walkRoutes = new Hono<AppEnv>()
       duration_minutes: body.value.duration_minutes,
       dog_ids: JSON.stringify(dogIds),
       status: "scheduled",
-      notes: body.value.notes ?? null,
+      notes: body.value.notes || null,
+      completion_notes: null,
       started_at: null,
       completed_at: null,
       cancelled_at: null,
@@ -250,38 +277,61 @@ export const walkRoutes = new Hono<AppEnv>()
   .patch("/:walk_id", async (c) => {
     const body = await parseBody(c, UpdateWalk, "invalid_walk");
     if (!body.ok) return body.response;
+    const { completion_notes, ...booking } = body.value;
     const db = database(c.env.DB);
     const walkerId = c.get("walkerId");
-    const row = await loadWalk(db, walkerId, c.req.param("walk_id"));
-    if (!row) return notFound(c);
-    if (row.status !== "scheduled") {
-      return problem(c, 409, "walk_not_scheduled", `A ${row.status} walk cannot be amended.`);
+    // Rebuilt from a fresh read when the walk changes before the write, so a
+    // WalkRescheduled event always names the time the walk really moved from.
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const row = await loadWalk(db, walkerId, c.req.param("walk_id"));
+      if (!row) return notFound(c);
+      const amendsBooking = Object.keys(booking).length > 0;
+      if ((amendsBooking || completion_notes === undefined) && row.status !== "scheduled") {
+        return problem(c, 409, "walk_not_scheduled", `The booking of a ${row.status} walk cannot be amended.`);
+      }
+      if (completion_notes !== undefined && row.status !== "completed") {
+        return problem(c, 409, "walk_not_completed", "completion_notes can only be set once the walk is completed.");
+      }
+
+      const changes: Partial<WalkRow> = {};
+      if (completion_notes !== undefined) changes.completion_notes = completion_notes || null;
+      if (booking.notes !== undefined) changes.notes = booking.notes || null;
+      const moved = movedBooking(row, booking);
+      if (moved) {
+        const booked = { ...row, ...moved };
+        const now = nowIso();
+        const event = envelope(
+          TYPES.rescheduled,
+          {
+            walk_id: row.walk_id,
+            walker_id: walkerId,
+            previous_scheduled_at: row.scheduled_at,
+            scheduled_at: booked.scheduled_at,
+            duration_minutes: booked.duration_minutes,
+            dog_ids: JSON.parse(booked.dog_ids) as string[],
+          },
+          now,
+        );
+        const owned = moved.dog_ids === undefined ? undefined : ownsAllDogs(walkerId, moved.dog_ids);
+        const after = await transition(c, db, row, { ...changes, ...moved }, CHANNELS.rescheduled, event, owned);
+        if (after) return c.json(toApi(after));
+        if (owned && !(await db.get<{ ok: number }>(sql`SELECT ${owned} AS ok`))?.ok) {
+          return problem(c, 400, "invalid_walk", "every dog_id must be one of your dogs");
+        }
+        continue;
+      }
+
+      // Guarded on the status, so a walk started or closed since it was read
+      // is not amended. An empty patch still answers with the walk.
+      const updated = await db
+        .update(walks)
+        .set(Object.keys(changes).length > 0 ? changes : { walk_id: row.walk_id })
+        .where(and(eq(walks.walk_id, row.walk_id), eq(walks.status, row.status)))
+        .returning()
+        .get();
+      if (updated) return c.json(toApi(updated));
     }
-    const changes: Partial<WalkRow> = {};
-    if (body.value.scheduled_at !== undefined) changes.scheduled_at = utc(body.value.scheduled_at);
-    if (body.value.duration_minutes !== undefined) changes.duration_minutes = body.value.duration_minutes;
-    if (body.value.notes !== undefined) changes.notes = body.value.notes === "" ? null : body.value.notes;
-    if (body.value.dog_ids !== undefined) changes.dog_ids = JSON.stringify([...new Set(body.value.dog_ids)]);
-    // Guarded on the status, so a walk started or closed since it was read is
-    // not amended, and on the new dogs being the walker's.
-    const updated = await db
-      .update(walks)
-      .set(Object.keys(changes).length > 0 ? changes : { walk_id: row.walk_id })
-      .where(
-        and(
-          eq(walks.walk_id, row.walk_id),
-          eq(walks.status, "scheduled"),
-          changes.dog_ids === undefined ? undefined : ownsAllDogs(walkerId, changes.dog_ids),
-        ),
-      )
-      .returning()
-      .get();
-    if (!updated) {
-      const now = await loadWalk(db, walkerId, row.walk_id);
-      if (now?.status === "scheduled") return problem(c, 400, "invalid_walk", "every dog_id must be one of your dogs");
-      return problem(c, 409, "walk_not_scheduled", `A ${now?.status ?? "closed"} walk cannot be amended.`);
-    }
-    return c.json(toApi(updated));
+    return problem(c, 409, "walk_changed", "The walk kept changing while it was being updated; try again.");
   })
   .post("/:walk_id/start", async (c) => {
     const db = database(c.env.DB);
@@ -307,7 +357,9 @@ export const walkRoutes = new Hono<AppEnv>()
       changes: {
         status: "completed",
         completed_at: now,
-        ...(body.value.notes !== undefined ? { notes: body.value.notes } : {}),
+        // Deprecated: replaces the booking notes. Empty text leaves them alone.
+        ...(body.value.notes ? { notes: body.value.notes } : {}),
+        ...(body.value.completion_notes ? { completion_notes: body.value.completion_notes } : {}),
       },
       channel: CHANNELS.completed,
       event: envelope(

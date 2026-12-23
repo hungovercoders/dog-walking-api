@@ -1,6 +1,6 @@
 import type { Database } from "../db";
-import { walk_cancelled_events, walk_completed_events, walk_scheduled_events } from "../db/schema";
-import { TYPES, type WalkEvent } from "./cloudevents";
+import { walk_cancelled_events, walk_completed_events, walk_rescheduled_events, walk_scheduled_events } from "../db/schema";
+import { TYPES, type WalkEvent, type WalkRescheduledData } from "./cloudevents";
 
 /** Land one envelope in the walk history (the walks data contract).
  *
@@ -25,6 +25,20 @@ export async function recordHistory(db: Database, event: WalkEvent): Promise<"re
       await db
         .insert(walk_scheduled_events)
         .values({ ...base, duration_minutes: d.duration_minutes, dog_ids: JSON.stringify(d.dog_ids) })
+        .onConflictDoNothing()
+        .run();
+      return "recorded";
+    }
+    case TYPES.rescheduled: {
+      const d = event.data as WalkRescheduledData;
+      await db
+        .insert(walk_rescheduled_events)
+        .values({
+          ...base,
+          previous_scheduled_at: d.previous_scheduled_at,
+          duration_minutes: d.duration_minutes,
+          dog_ids: JSON.stringify(d.dog_ids),
+        })
         .onConflictDoNothing()
         .run();
       return "recorded";

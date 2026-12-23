@@ -33,6 +33,7 @@ When(/^the walker adds a dog with (.+) via createDog$/, async function (this: Ap
   else if (problem === "a date_of_birth in the future") {
     payload.date_of_birth = new Date(Date.now() + 400 * 86_400_000).toISOString().slice(0, 10);
   } else if (problem === "a client_id that is not one of the walker's clients") payload.client_id = crypto.randomUUID();
+  else if (problem === "an empty breed and notes") Object.assign(payload, { breed: "", notes: "" });
   else assert.fail(`unknown problem: ${problem}`);
   await this.call("POST", "/dogs", payload);
 });
