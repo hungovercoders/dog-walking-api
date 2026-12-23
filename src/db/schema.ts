@@ -89,6 +89,8 @@ export const outbox = sqliteTable(
     /** Lease: a relay that claims a row owns it until this instant, so
      * concurrent relays publish disjoint rows. */
     claimed_until: text(),
+    /** When someone was told the row is stuck. */
+    alerted_at: text(),
   },
   (t) => [
     index("outbox_unpublished").on(t.published_at, t.created_at),
@@ -136,6 +138,18 @@ export const walk_cancelled_events = sqliteTable("walk_cancelled_events", {
   ...envelopeColumns,
   cancelled_at: text().notNull(),
   reason: text().notNull(),
+});
+
+/** Walk events that could not be written to the history, kept until replayed. */
+export const failed_events = sqliteTable("failed_events", {
+  event_id: text().primaryKey(),
+  envelope: text().notNull(),
+  failed_at: text().notNull(),
+  /** Why, when the consumer could tell; NULL from the dead letter queue. */
+  error: text(),
+  alerted_at: text(),
+  /** Set by `npm run events:replay`; the cron job then replays the event. */
+  replay_requested_at: text(),
 });
 
 /** Test-harness switches (AUTH_MODE=test only), e.g. publication_unavailable. */

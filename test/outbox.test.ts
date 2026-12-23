@@ -1,30 +1,10 @@
-import { readFileSync, readdirSync } from "node:fs";
-import { DatabaseSync } from "node:sqlite";
-import { drizzle } from "drizzle-orm/sqlite-proxy";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import * as schema from "../src/db/schema";
 import { relayOutbox, STUCK_AFTER } from "../src/events/outbox";
+import { testDatabase } from "./database";
 
-/** The relay against a real SQLite outbox (the D1 migrations, via drizzle's
- * proxy driver over node:sqlite) and a queue that fails on demand. */
+/** The relay against a real SQLite outbox and a queue that fails on demand. */
 function setup() {
-  const sqlite = new DatabaseSync(":memory:");
-  const dir = new URL("../migrations/", import.meta.url);
-  for (const file of readdirSync(dir).filter((f) => f.endsWith(".sql")).sort()) {
-    for (const stmt of readFileSync(new URL(file, dir), "utf8").split("--> statement-breakpoint")) {
-      if (stmt.trim()) sqlite.exec(stmt);
-    }
-  }
-  const db = drizzle(async (sql, params, method) => {
-    const stmt = sqlite.prepare(sql);
-    stmt.setReturnArrays(true);
-    if (method === "run") {
-      stmt.run(...(params as never[]));
-      return { rows: [] };
-    }
-    const rows = stmt.all(...(params as never[])) as unknown as unknown[][];
-    return { rows: method === "get" ? (rows[0] ?? []) : rows } as { rows: never };
-  }, { schema });
+  const { sqlite, db } = testDatabase();
 
   let down = false;
   let calls = 0;
@@ -55,7 +35,7 @@ function setup() {
   const unpublished = () =>
     (sqlite.prepare("SELECT count(*) AS n FROM outbox WHERE published_at IS NULL").get() as { n: number }).n;
   return {
-    db: db as never,
+    db,
     queue,
     sent,
     enqueue,

@@ -43,6 +43,13 @@
       "when": 1798047338675,
       "tag": "0005_archive_cautions_history",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "6",
+      "when": 1798047911992,
+      "tag": "0006_failed_events",
+      "breakpoints": true
     }
   ]
 }

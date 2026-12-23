@@ -78,6 +78,28 @@ The queue consumer writes `walk_scheduled_events`, `walk_rescheduled_events`,
 on the envelope id.
 See the spec's `docs/adr-001-outbox.md`.
 
+An event that still cannot be written to the history after 10 retries is kept
+in the `failed_events` table with the reason. (If the database is down
+throughout, it waits in the dead letter queue, whose consumer puts it in the
+same table.) The cron job posts one alert for each failed event, and for each
+outbox row unpublished after 10 attempts, to the webhook in the
+`ALERT_WEBHOOK_URL` secret. Alerts carry event ids, nothing about a client.
+
+Once the cause is fixed, ask for every failed event to be replayed:
+
+```sh
+npm run events:replay
+npx wrangler d1 execute dog-walking --remote --command "SELECT event_id, failed_at, error FROM failed_events"
+```
+
+The cron job replays them within five minutes. An event that reaches the
+history leaves the table; one that fails again stays there and is alerted on
+again. Replaying is always safe, because the history ignores an event id it
+already has.
+
+Outbox rows are deleted 30 days after they were published. Unpublished rows
+never are.
+
 ## Deploying
 
 One-time, with `wrangler login`:
@@ -86,6 +108,7 @@ One-time, with `wrangler login`:
 npx wrangler d1 create dog-walking            # paste the id into wrangler.jsonc
 npx wrangler secret put CLERK_SECRET_KEY
 npx wrangler secret put CLERK_AUTHORIZED_PARTIES   # the web app's origin(s), comma-separated
+npx wrangler secret put ALERT_WEBHOOK_URL          # optional: a Slack or Discord incoming webhook
 ```
 
 Then every push to `main` runs `.github/workflows/deploy.yml`. It first runs

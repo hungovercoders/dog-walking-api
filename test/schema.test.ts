@@ -17,7 +17,7 @@ describe("tables that outlive a client", () => {
 
   it("are the history tables and the outbox", () => {
     expect(lasting.map(getTableName)).toEqual(
-      expect.arrayContaining(["outbox", "walk_scheduled_events", "walk_rescheduled_events", "walk_completed_events", "walk_cancelled_events"]),
+      expect.arrayContaining(["outbox", "failed_events", "walk_scheduled_events", "walk_rescheduled_events", "walk_completed_events", "walk_cancelled_events"]),
     );
   });
 

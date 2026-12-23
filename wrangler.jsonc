@@ -25,13 +25,16 @@
         "queue": "dog-walking-events",
         "max_batch_size": 25,
         "max_batch_timeout": 2,
+        // MAX_RETRIES in src/events/failures.ts must match.
         "max_retries": 10,
         "dead_letter_queue": "dog-walking-events-dlq"
-      }
+      },
+      // Events the consumer could not even record as failed.
+      { "queue": "dog-walking-events-dlq", "max_batch_size": 25, "max_batch_timeout": 5, "max_retries": 100 }
     ]
   },
   "triggers": {
-    // Outbox recovery: anything the request-time relay could not publish.
+    // Outbox recovery, failed event replays, alerts and outbox pruning.
     "crons": ["*/5 * * * *"]
   }
 }

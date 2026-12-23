@@ -2,9 +2,8 @@ import { Hono } from "hono";
 import type { AppEnv } from "./env";
 import { requireWalker } from "./auth";
 import { database } from "./db";
-import { recordHistory } from "./events/history";
+import { consumeDeadLetters, consumeEvents, DEAD_LETTER_QUEUE, pruneOutbox, raiseAlerts, replayFailures } from "./events/failures";
 import { relayOutbox } from "./events/outbox";
-import type { WalkEvent } from "./events/cloudevents";
 import { problem } from "./problem";
 import { clientRoutes } from "./routes/clients";
 import { dogRoutes } from "./routes/dogs";
@@ -51,27 +50,29 @@ app.route("/walks", walkRoutes);
 export default {
   fetch: app.fetch,
 
-  /** Queue consumer: every walk event lands in the history tables, deduped
-   * on the envelope id, so delivery can be at-least-once. */
+  /** Queue consumers: the walk events, and those the queue gave up on. */
   async queue(batch: MessageBatch<unknown>, env: AppEnv["Bindings"]) {
-    const db = database(env.DB);
-    for (const message of batch.messages) {
-      try {
-        await recordHistory(db, message.body as WalkEvent);
-        message.ack();
-      } catch (err) {
-        console.error("history write failed, will retry:", err);
-        message.retry();
-      }
-    }
+    const consume = batch.queue === DEAD_LETTER_QUEUE ? consumeDeadLetters : consumeEvents;
+    await consume(database(env.DB), batch.messages);
   },
 
-  /** Cron: drain anything the request-time relay could not publish. */
-  async scheduled(_event: ScheduledController, env: AppEnv["Bindings"], ctx: ExecutionContext) {
-    ctx.waitUntil(
-      relayOutbox(database(env.DB), env.EVENTS, env.AUTH_MODE === "test").catch((err) =>
-        console.warn("outbox relay deferred:", err instanceof Error ? err.message : err),
-      ),
-    );
+  /** Cron: drain anything the request-time relay could not publish, replay the
+   * failed events someone asked for, alert on the rest, and tidy the outbox.
+   * Each job runs whatever became of the others. */
+  async scheduled(_event: ScheduledController, env: AppEnv["Bindings"], _ctx: ExecutionContext) {
+    const db = database(env.DB);
+    const jobs: Record<string, () => Promise<unknown>> = {
+      "outbox relay": () => relayOutbox(db, env.EVENTS, env.AUTH_MODE === "test"),
+      "failed event replay": () => replayFailures(db),
+      alerts: () => raiseAlerts(db, env.ALERT_WEBHOOK_URL),
+      "outbox pruning": () => pruneOutbox(db),
+    };
+    for (const [name, job] of Object.entries(jobs)) {
+      try {
+        await job();
+      } catch (err) {
+        console.warn(`${name} deferred:`, err instanceof Error ? err.message : err);
+      }
+    }
   },
 } satisfies ExportedHandler<AppEnv["Bindings"]>;

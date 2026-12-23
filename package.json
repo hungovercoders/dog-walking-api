@@ -11,6 +11,7 @@
     "db:generate": "drizzle-kit generate",
     "db:migrate:local": "wrangler d1 migrations apply dog-walking --local",
     "db:migrate:remote": "wrangler d1 migrations apply dog-walking --remote",
+    "events:replay": "wrangler d1 execute dog-walking --remote --command \"UPDATE failed_events SET replay_requested_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')\"",
     "test": "node scripts/with-worker.mjs -- npx cucumber-js",
     "test:unit": "vitest run",
     "types": "wrangler types"
