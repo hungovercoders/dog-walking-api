@@ -34,8 +34,15 @@ When(/^the walker adds a dog with (.+) via createDog$/, async function (this: Ap
     payload.date_of_birth = new Date(Date.now() + 400 * 86_400_000).toISOString().slice(0, 10);
   } else if (problem === "a client_id that is not one of the walker's clients") payload.client_id = crypto.randomUUID();
   else if (problem === "an empty breed and notes") Object.assign(payload, { breed: "", notes: "" });
+  else if (problem === "the client_id of an archived client") {
+    await this.call("POST", `/clients/${this.currentClient!.client_id}/archive`);
+    this.expectStatus(200, "archiving the client");
+  } else if (problem === "a caution that is not on the list") payload.cautions = ["fluffy"];
+  else if (problem === "the same caution twice") payload.cautions = ["senior", "senior"];
+  else if (/^the cautions? "/.test(problem)) payload.cautions = quoted(problem);
   else assert.fail(`unknown problem: ${problem}`);
   await this.call("POST", "/dogs", payload);
+  if (this.last.status === 201) this.currentDog = this.last.body;
 });
 
 When("the dog is fetched by dog_id via getDog", async function (this: ApiWorld) {
@@ -139,4 +146,54 @@ Then("the walker {string} does not see {string} via listDogs", async function (t
 Then("fetching the dog via getDog returns {int}", async function (this: ApiWorld, status: number) {
   await this.call("GET", `/dogs/${this.currentDog!.dog_id}`);
   this.expectStatus(status, "fetching the dog");
+});
+
+// --- cautions
+
+/** Every "quoted" word of a sentence. */
+function quoted(text: string): string[] {
+  return [...text.matchAll(/"([^"]+)"/g)].map((m) => m[1]!);
+}
+
+Then(/^the dog's cautions are (".+")$/, async function (this: ApiWorld, list: string) {
+  assert.deepEqual(this.last.body?.cautions, quoted(list));
+  await this.call("GET", `/dogs/${this.last.body!.dog_id}`);
+  assert.deepEqual(this.last.body?.cautions, quoted(list), "and they were stored");
+});
+
+When("the dog's cautions are changed to {string} via updateDog", async function (this: ApiWorld, caution: string) {
+  await this.call("PATCH", `/dogs/${this.currentDog!.dog_id}`, { cautions: [caution] });
+});
+
+Then("clearing the cautions with an empty list via updateDog leaves the dog with none", async function (this: ApiWorld) {
+  await this.call("PATCH", `/dogs/${this.currentDog!.dog_id}`, { cautions: [] });
+  this.expectStatus(200, "clearing the cautions");
+  assert.equal(this.last.body!.cautions, undefined);
+  assert.equal(this.last.body!.name, this.currentDog!.name);
+});
+
+// --- archiving
+
+When("the dog is archived via archiveDog", async function (this: ApiWorld) {
+  await this.call("POST", `/dogs/${this.currentDog!.dog_id}/archive`);
+});
+
+Given(/^the dog "([^"]+)" was (archived via archiveDog|removed via deleteDog)$/, async function (this: ApiWorld, name: string, how: string) {
+  const { dog_id } = this.dogs.get(name)!;
+  if (how.startsWith("archived")) await this.call("POST", `/dogs/${dog_id}/archive`);
+  else await this.call("DELETE", `/dogs/${dog_id}`);
+  this.expectStatus(how.startsWith("archived") ? 200 : 204, `${name} being ${how}`);
+});
+
+When("the dog is restored via restoreDog", async function (this: ApiWorld) {
+  await this.call("POST", `/dogs/${this.currentDog!.dog_id}/restore`);
+});
+
+When("the walker {string} archives that dog_id via archiveDog", async function (this: ApiWorld, walker: string) {
+  this.currentWalker = walker;
+  await this.call("POST", `/dogs/${this.currentDog!.dog_id}/archive`);
+});
+
+Then("the dog carries an archived_at", function (this: ApiWorld) {
+  carries(this.last.body, ["dog_id", "archived_at"], "the dog");
 });

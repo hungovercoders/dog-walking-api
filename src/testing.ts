@@ -55,6 +55,8 @@ export async function seedFixtures(d1: D1Database) {
         phone: "+44 7700 900001",
         address: "1 Park Lane, Cardiff",
         notes: "Key under the plant pot",
+        vet_name: "Riverside Vets",
+        vet_phone: "+44 29 2000 0001",
         created_at: "2026-10-01T09:00:00.000Z",
       },
       {
@@ -62,6 +64,13 @@ export async function seedFixtures(d1: D1Database) {
         walker_id: w,
         name: "Ben Brooks",
         created_at: "2026-09-01T09:00:00.000Z",
+      },
+      {
+        client_id: "12121212-1212-4121-8121-121212121212",
+        walker_id: w,
+        name: "Cerys Cole",
+        phone: "+44 7700 900004",
+        created_at: "2026-08-01T09:00:00.000Z",
       },
     ]),
     db.insert(dogs).values([
@@ -73,6 +82,7 @@ export async function seedFixtures(d1: D1Database) {
         breed: "Cockapoo",
         date_of_birth: "2022-05-14",
         notes: "Pulls on the lead near squirrels",
+        cautions: JSON.stringify(["pulls_on_lead"]),
         created_at: "2026-10-01T09:05:00.000Z",
       },
       {
@@ -82,6 +92,14 @@ export async function seedFixtures(d1: D1Database) {
         name: "Rex",
         breed: "Labrador",
         created_at: "2026-10-01T09:06:00.000Z",
+      },
+      {
+        dog_id: "34343434-3434-4343-8343-343434343434",
+        walker_id: w,
+        client_id: "11111111-1111-4111-8111-111111111111",
+        name: "Nala",
+        breed: "Whippet",
+        created_at: "2026-08-01T09:05:00.000Z",
       },
     ]),
     db.insert(walks).values([
@@ -149,6 +167,17 @@ export const testRoutes = new Hono<AppEnv>()
       ? await db.select().from(outbox).where(eq(outbox.subject, subject)).all()
       : await db.select().from(outbox).all();
     return c.json({ rows: rows.map((r) => ({ ...r, envelope: JSON.parse(r.envelope) as unknown })) });
+  })
+  /** Every row of every table, for the erasure test. */
+  .get("/tables", async (c) => {
+    const { results } = await c.env.DB.prepare(
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%' AND name <> 'd1_migrations'",
+    ).all<{ name: string }>();
+    const tables: Record<string, unknown[]> = {};
+    for (const { name } of results) {
+      tables[name] = (await c.env.DB.prepare(`SELECT * FROM "${name}"`).all()).results;
+    }
+    return c.json({ tables });
   })
   .post("/flags", async (c) => {
     const body = (await c.req.json()) as Record<string, unknown>;

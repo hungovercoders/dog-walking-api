@@ -26,6 +26,8 @@ export class ApiWorld extends World {
   updated: Json = {};
   /** The record as it was before the last update. */
   before: Json | null = null;
+  /** The pages of the last list read a page at a time. */
+  pages: { ids: string[]; cursor?: string }[] = [];
   envelope: Json | null = null;
   usedAuth = true;
 

@@ -45,6 +45,7 @@ When(/^the walker adds a client with (.+) via createClient$/, async function (th
   if (problem === "a blank name") payload.name = "   ";
   else if (problem === "an email that is not an email address") payload.email = "not-an-email";
   else if (problem === "an empty phone, address and notes") Object.assign(payload, { phone: "", address: "", notes: "" });
+  else if (problem === "a vet and an emergency contact") Object.assign(payload, CONTACTS);
   else assert.fail(`unknown problem: ${problem}`);
   await this.call("POST", "/clients", payload);
 });
@@ -133,4 +134,92 @@ Then("the walker {string} does not see {string} via listClients", async function
 Then("fetching the client via getClient returns {int}", async function (this: ApiWorld, status: number) {
   await this.call("GET", `/clients/${this.currentClient!.client_id}`);
   this.expectStatus(status, "fetching the client");
+});
+
+// --- vet and emergency contact
+
+const CONTACTS = {
+  vet_name: "Riverside Vets",
+  vet_phone: "+44 29 2000 0001",
+  emergency_contact_name: "Sam Ahmed",
+  emergency_contact_phone: "+44 7700 900009",
+};
+
+Then("the client's vet_name, vet_phone, emergency_contact_name and emergency_contact_phone are the ones given", function (this: ApiWorld) {
+  for (const [field, value] of Object.entries(CONTACTS)) assert.equal(this.last.body![field], value, `client ${field}`);
+});
+
+When("the client's vet_name and vet_phone are set via updateClient", async function (this: ApiWorld) {
+  this.updated = { vet_name: "Hilltop Vets", vet_phone: "+44 29 2000 0002" };
+  await this.call("PATCH", `/clients/${this.currentClient!.client_id}`, this.updated);
+});
+
+Then("the client's vet_name and vet_phone are the new values", function (this: ApiWorld) {
+  assert.equal(this.last.body!.vet_name, this.updated.vet_name);
+  assert.equal(this.last.body!.vet_phone, this.updated.vet_phone);
+});
+
+Then("clearing the vet_phone with an empty string via updateClient leaves the client with none", async function (this: ApiWorld) {
+  await this.call("PATCH", `/clients/${this.currentClient!.client_id}`, { vet_phone: "" });
+  this.expectStatus(200, "clearing the vet_phone");
+  assert.equal(this.last.body!.vet_phone, undefined);
+  assert.equal(this.last.body!.vet_name, this.updated.vet_name, "the vet_name is kept");
+});
+
+// --- archiving
+
+When(/^the client (?:is|was) archived via archiveClient$/, async function (this: ApiWorld) {
+  await this.call("POST", `/clients/${this.currentClient!.client_id}/archive`);
+});
+
+When("the client is restored via restoreClient", async function (this: ApiWorld) {
+  await this.call("POST", `/clients/${this.currentClient!.client_id}/restore`);
+});
+
+When("the walker {string} archives that client_id via archiveClient", async function (this: ApiWorld, walker: string) {
+  this.currentWalker = walker;
+  await this.call("POST", `/clients/${this.currentClient!.client_id}/archive`);
+});
+
+Then("the client carries an archived_at", function (this: ApiWorld) {
+  carries(this.last.body, ["client_id", "archived_at"], "the client");
+});
+
+Then(
+  /^"([^"]+)" is (not )?listed via (listClients|listDogs)( with include_archived)?$/,
+  async function (this: ApiWorld, name: string, not: string | undefined, operation: string, all: string | undefined) {
+    const list = operation === "listClients" ? "clients" : "dogs";
+    await this.call("GET", `/${list}${all ? "?include_archived=true" : ""}`);
+    this.expectStatus(200, `listing ${list}`);
+    const rows: Record<string, unknown>[] = this.last.body?.[list];
+    assert.ok(Array.isArray(rows), `the body has a ${list} array`);
+    assert.equal(rows.some((r) => r.name === name), !not, `${name} is ${not ?? ""}listed, got ${JSON.stringify(rows.map((r) => r.name))}`);
+  },
+);
+
+When(
+  /^the (?:roster is listed via listClients|dogs are listed via listDogs) with an include_archived that is not true or false$/,
+  async function (this: ApiWorld) {
+    // Both lists take the same filter; the scenario is about either.
+    for (const list of ["clients", "dogs"]) {
+      await this.call("GET", `/${list}?include_archived=maybe`);
+      this.expectStatus(400, `listing ${list} with a malformed filter`);
+    }
+  },
+);
+
+// --- what goes with a removed client
+
+Given("the walker completed a walk for {string} with notes and completion_notes", async function (this: ApiWorld, dog: string) {
+  const walk = await this.scheduleWalk([dog], { notes: "Key safe 1234" });
+  await this.call("POST", `/walks/${walk.walk_id}/complete`, { completion_notes: "Left the key with Alice" });
+  this.expectStatus(200, "completing the walk");
+  carries(this.last.body, ["notes", "completion_notes"], "the completed walk");
+});
+
+Then("the walk can still be fetched via getWalk, with no notes and no completion_notes", async function (this: ApiWorld) {
+  const walk = await this.refreshWalk();
+  assert.equal(walk.status, "completed");
+  assert.equal(walk.notes, undefined);
+  assert.equal(walk.completion_notes, undefined);
 });

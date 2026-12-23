@@ -13,6 +13,11 @@ export const clients = sqliteTable(
     phone: text(),
     address: text(),
     notes: text(),
+    vet_name: text(),
+    vet_phone: text(),
+    emergency_contact_name: text(),
+    emergency_contact_phone: text(),
+    archived_at: text(),
     created_at: text().notNull(),
   },
   (t) => [index("clients_walker_created").on(t.walker_id, t.created_at)],
@@ -30,6 +35,10 @@ export const dogs = sqliteTable(
     breed: text(),
     date_of_birth: text(),
     notes: text(),
+    /** JSON array from the contract's fixed list; NULL when there are none. */
+    cautions: text(),
+    /** Equal to the client's when the dog was archived along with them. */
+    archived_at: text(),
     created_at: text().notNull(),
   },
   (t) => [index("dogs_walker_client").on(t.walker_id, t.client_id)],
@@ -44,6 +53,9 @@ export const walks = sqliteTable(
     duration_minutes: integer().notNull(),
     /** JSON array of dog ids - the contract's dog_ids. */
     dog_ids: text().notNull(),
+    /** JSON array of the clients those dogs belong to, so a client's history
+     * survives the removal of a dog. Internal: not part of the contract. */
+    client_ids: text(),
     status: text().notNull(),
     notes: text(),
     /** How the walk went; `notes` is the booking's. Only on a completed walk. */
