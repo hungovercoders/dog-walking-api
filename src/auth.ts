@@ -19,12 +19,13 @@ export async function resolveWalker(
     console.warn("auth: rejected a session token - CLERK_SECRET_KEY is not set on this worker");
     return null;
   }
+  const authorizedParties = (env.CLERK_AUTHORIZED_PARTIES ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+  if (authorizedParties.length === 0) {
+    console.warn("auth: rejected a session token - CLERK_AUTHORIZED_PARTIES is not set on this worker");
+    return null;
+  }
   try {
-    const authorizedParties = env.CLERK_AUTHORIZED_PARTIES?.split(",").map((s) => s.trim()).filter(Boolean);
-    const payload = await verifyToken(token, {
-      secretKey: env.CLERK_SECRET_KEY,
-      ...(authorizedParties?.length ? { authorizedParties } : {}),
-    });
+    const payload = await verifyToken(token, { secretKey: env.CLERK_SECRET_KEY, authorizedParties });
     return payload.sub ?? null;
   } catch (err) {
     // Why, for the worker's logs: a refused token looks the same to the

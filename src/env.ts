@@ -2,15 +2,15 @@
  * `wrangler types` into worker-configuration.d.ts; the secrets and the
  * test-harness switch are declared here because they are never in
  * wrangler.jsonc. */
-export type Bindings = Omit<Env, "AUTH_MODE"> & {
+export type Bindings = Omit<Env, "AUTH_MODE" | "CLERK_AUTHORIZED_PARTIES"> & {
   /** "clerk" in every deployed environment; "test" only for the feature
    * suite and local development (wrangler.jsonc documents both). */
   AUTH_MODE: "clerk" | "test";
   /** Clerk secret key - AUTH_MODE=clerk only. */
   CLERK_SECRET_KEY?: string;
   /** Comma-separated origins whose session tokens are accepted (the `azp`
-   * claim), e.g. the web app's URL. Without it any frontend of the same
-   * Clerk instance is trusted. */
+   * claim), e.g. the web app's URL. Required in clerk mode: without it a token
+   * made for any frontend of the same Clerk instance would do. */
   CLERK_AUTHORIZED_PARTIES?: string;
   /** Where to post an alert when walk events fail: a Slack or Discord incoming
    * webhook. A secret, because anyone with the URL can post to it. Without it

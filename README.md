@@ -133,12 +133,29 @@ npx wrangler secret put ALERT_WEBHOOK_URL          # optional: a Slack or Discor
 ```
 
 Then every push to `main` runs `.github/workflows/deploy.yml`. It first runs
-the whole of `ci.yml` on that commit, and stops there if anything fails.
-Otherwise it creates the `dog-walking-events` and `dog-walking-events-dlq`
-queues if they are missing, applies migrations with `wrangler d1 migrations
-apply --remote`, runs `wrangler deploy`, and calls `/readyz`, which queries
-D1. The run fails if that does not return 200. (`/healthz` only says the
-worker is up.)
+the whole of `ci.yml` on that commit, and stops there if anything fails. Then
+`release.yml` puts the commit on staging and, if that worked, on production. For
+each it creates the events queue and its `-dlq` if they are missing, applies
+migrations with `wrangler d1 migrations apply --remote`, runs `wrangler deploy`,
+and calls `/readyz`, which queries D1. The run fails if that does not return
+200. (`/healthz` only says the worker is up.)
+
+Production is not touched while `CLERK_SECRET_KEY` or `CLERK_AUTHORIZED_PARTIES`
+is missing from its worker, because the API refuses every token without them.
+
+### Staging
+
+`dog-walking-api-staging` is the `staging` environment in `wrangler.jsonc`, with
+its own database and queues. The web app's Previews use it, so what is done in a
+Preview never reaches production. It signs in through the same Clerk instance as
+the Previews. One-time, after its first deploy:
+
+```sh
+npx wrangler secret put CLERK_SECRET_KEY --env staging   # the same key as the Previews
+```
+
+Until then it refuses every sign-in. The web app's README says how to load the
+demo week into it.
 
 Repository secrets: `CLOUDFLARE_API_TOKEN` (Workers Scripts, D1 and
 Queues edit) and `CLOUDFLARE_ACCOUNT_ID`. Point the web app's

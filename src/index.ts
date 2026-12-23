@@ -2,7 +2,7 @@ import { Hono } from "hono";
 import type { AppEnv } from "./env";
 import { requireWalker } from "./auth";
 import { database } from "./db";
-import { consumeDeadLetters, consumeEvents, DEAD_LETTER_QUEUE, pruneOutbox, raiseAlerts, replayFailures } from "./events/failures";
+import { consumeDeadLetters, consumeEvents, isDeadLetterQueue, pruneOutbox, raiseAlerts, replayFailures } from "./events/failures";
 import { relayOutbox } from "./events/outbox";
 import { problem } from "./problem";
 import { accountRoutes, forgetClosedAccounts } from "./routes/account";
@@ -56,7 +56,7 @@ export default {
 
   /** Queue consumers: the walk events, and those the queue gave up on. */
   async queue(batch: MessageBatch<unknown>, env: AppEnv["Bindings"]) {
-    const consume = batch.queue === DEAD_LETTER_QUEUE ? consumeDeadLetters : consumeEvents;
+    const consume = isDeadLetterQueue(batch.queue) ? consumeDeadLetters : consumeEvents;
     await consume(database(env.DB), batch.messages);
   },
 
