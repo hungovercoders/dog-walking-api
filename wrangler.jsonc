@@ -36,5 +36,37 @@
   "triggers": {
     // Outbox recovery, failed event replays, alerts and outbox pruning.
     "crons": ["*/5 * * * *"]
+  },
+  "env": {
+    // What the web app's Previews use, so that nobody tries a pull request on
+    // real records. It has a database and queues of its own. It signs in through
+    // Clerk like production: test mode takes anyone's word for who they are.
+    "staging": {
+      "vars": {
+        "AUTH_MODE": "clerk",
+        "CLERK_AUTHORIZED_PARTIES": "https://preview-dog-walking-web.griff182uk.workers.dev"
+      },
+      "d1_databases": [
+        {
+          "binding": "DB",
+          "database_name": "dog-walking-staging",
+          "database_id": "c02fe9e3-b814-45c9-9052-b17383eb906c",
+          "migrations_dir": "migrations"
+        }
+      ],
+      "queues": {
+        "producers": [{ "binding": "EVENTS", "queue": "dog-walking-staging-events" }],
+        "consumers": [
+          {
+            "queue": "dog-walking-staging-events",
+            "max_batch_size": 25,
+            "max_batch_timeout": 2,
+            "max_retries": 10,
+            "dead_letter_queue": "dog-walking-staging-events-dlq"
+          },
+          { "queue": "dog-walking-staging-events-dlq", "max_batch_size": 25, "max_batch_timeout": 5, "max_retries": 100 }
+        ]
+      }
+    }
   }
 }

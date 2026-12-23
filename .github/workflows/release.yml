@@ -1,0 +1,82 @@
+# Puts this commit on one environment: queues, migrations, worker, health check.
+# deploy.yml runs it for staging and then for production.
+#
+# Secrets: CLOUDFLARE_API_TOKEN (Workers Scripts + D1 + Queues edit) and
+# CLOUDFLARE_ACCOUNT_ID. The databases were created once by hand (see README)
+# and their ids recorded in wrangler.jsonc.
+name: release
+
+on:
+  workflow_call:
+    inputs:
+      environment:
+        description: staging or production
+        required: true
+        type: string
+      database:
+        required: true
+        type: string
+      queue:
+        description: The events queue; its dead letter queue has the same name and -dlq
+        required: true
+        type: string
+      url:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: ${{ inputs.environment }}
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      # Empty is wrangler's name for the top level of wrangler.jsonc.
+      WRANGLER_ENV: ${{ inputs.environment == 'production' && '' || inputs.environment }}
+      QUEUE: ${{ inputs.queue }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      # Without either secret the worker refuses every token, so production stops
+      # here and keeps the version it has. Staging goes on: the migrations are
+      # still tried, and nobody depends on signing in there.
+      - name: The worker's Clerk secrets are set
+        run: |
+          set -o pipefail
+          names=$(npx wrangler secret list --env "$WRANGLER_ENV" --format json | jq -r '.[].name') || names=""
+          missing=""
+          grep -qx CLERK_SECRET_KEY <<< "$names" || missing="CLERK_SECRET_KEY"
+          if [ "${{ inputs.environment }}" = production ]; then
+            grep -qx CLERK_AUTHORIZED_PARTIES <<< "$names" || missing="$missing CLERK_AUTHORIZED_PARTIES"
+            [ -z "$missing" ] || { echo "::error::Not set on the production worker:$missing (see README, Deploying)"; exit 1; }
+          elif [ -n "$missing" ]; then
+            echo "::warning::$missing is not set on the ${{ inputs.environment }} worker, so it refuses every sign-in (see README, Staging)"
+          fi
+      # The queues the worker binds to must exist before `wrangler deploy`, so
+      # create any that are missing. `queues info` exits non-zero for an unknown
+      # queue; an existing one is left exactly as it is.
+      - name: Ensure the queues exist
+        run: |
+          set -e
+          for q in "$QUEUE" "$QUEUE-dlq"; do
+            npx wrangler queues info "$q" > /dev/null 2>&1 || npx wrangler queues create "$q"
+          done
+      - name: Apply D1 migrations
+        run: npx wrangler d1 migrations apply "${{ inputs.database }}" --remote --env "$WRANGLER_ENV"
+      - name: Deploy the worker
+        run: npx wrangler deploy --env "$WRANGLER_ENV"
+      # /readyz queries D1, so a worker that is up but cannot reach its database
+      # fails the run. Retried while the new version reaches every location.
+      - name: The deployed API answers and can reach its database
+        run: |
+          curl --fail-with-body --silent --show-error --max-time 10 \
+            --retry 10 --retry-delay 3 --retry-all-errors \
+            ${{ inputs.url }}/readyz

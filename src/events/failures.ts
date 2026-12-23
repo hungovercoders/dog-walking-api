@@ -8,7 +8,7 @@ import { STUCK_AFTER } from "./outbox";
 /** Retries before the queue gives a message up; wrangler.jsonc's max_retries
  * for dog-walking-events must match. The first delivery is attempt 1. */
 export const MAX_RETRIES = 10;
-export const DEAD_LETTER_QUEUE = "dog-walking-events-dlq";
+export const isDeadLetterQueue = (queue: string) => queue.endsWith("-dlq");
 /** How long a published outbox row is kept, to look back at what was sent. */
 export const KEEP_PUBLISHED_DAYS = 30;
 /** Rows handled per run of the cron job; the rest wait for the next one. */

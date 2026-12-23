@@ -52,10 +52,20 @@ describe("test-mode auth", () => {
     expect(warn).toHaveBeenCalledWith(expect.stringContaining("CLERK_SECRET_KEY is not set"));
     warn.mockRestore();
   });
+  it("clerk mode without authorized parties rejects every token and logs why", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    for (const CLERK_AUTHORIZED_PARTIES of [undefined, "", " , "]) {
+      const clerk = { AUTH_MODE: "clerk", CLERK_SECRET_KEY: "sk_test_x", CLERK_AUTHORIZED_PARTIES } as typeof env;
+      expect(await resolveWalker("eyJhbGci.fake.jwt", clerk)).toBeNull();
+      expect(warn).toHaveBeenLastCalledWith(expect.stringContaining("CLERK_AUTHORIZED_PARTIES is not set"));
+    }
+    warn.mockRestore();
+  });
   it("clerk mode logs the reason a token failed verification, not the token", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const token = "eyJhbGci.fake.jwt";
-    expect(await resolveWalker(token, { AUTH_MODE: "clerk", CLERK_SECRET_KEY: "sk_test_x" } as typeof env)).toBeNull();
+    const clerk = { AUTH_MODE: "clerk", CLERK_SECRET_KEY: "sk_test_x", CLERK_AUTHORIZED_PARTIES: "https://app.example" } as typeof env;
+    expect(await resolveWalker(token, clerk)).toBeNull();
     expect(warn).toHaveBeenCalledTimes(1);
     expect(warn.mock.calls[0][0]).toContain("auth: rejected a session token");
     expect(warn.mock.calls[0][0]).not.toContain(token);
