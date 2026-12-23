@@ -35,8 +35,9 @@ jobs:
     env:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-      # Empty is wrangler's name for the top level of wrangler.jsonc.
-      WRANGLER_ENV: ${{ inputs.environment == 'production' && '' || inputs.environment }}
+      # Empty is wrangler's name for the top level of wrangler.jsonc. It has to be
+      # the last value: `x && '' || y` is always y, because '' counts as false.
+      WRANGLER_ENV: ${{ inputs.environment != 'production' && inputs.environment || '' }}
       QUEUE: ${{ inputs.queue }}
     steps:
       - uses: actions/checkout@v4
@@ -51,7 +52,7 @@ jobs:
       - name: The worker's Clerk secrets are set
         run: |
           set -o pipefail
-          names=$(npx wrangler secret list --env "$WRANGLER_ENV" --format json | jq -r '.[].name') || names=""
+          names=$(npx wrangler secret list --env "$WRANGLER_ENV" --format json | jq -r '.[].name')
           missing=""
           grep -qx CLERK_SECRET_KEY <<< "$names" || missing="CLERK_SECRET_KEY"
           if [ "${{ inputs.environment }}" = production ]; then
