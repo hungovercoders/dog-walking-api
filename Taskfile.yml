@@ -55,6 +55,8 @@ tasks:
       - |
         set -e
         for service in {{.SERVICES}}; do
+          # Closing the account is one of the clients examples: put the fixtures back.
+          curl -fsS -X POST {{.REST_ENDPOINT}}/__test/reset > /dev/null
           task -d .contracts/$service contract:test SERVICE=$service REST_ENDPOINT={{.REST_ENDPOINT}} {{if .ASYNC_ENDPOINT}}ASYNC_ENDPOINT={{.ASYNC_ENDPOINT}}{{end}}
         done
 

@@ -28,6 +28,8 @@ export class ApiWorld extends World {
   before: Json | null = null;
   /** The pages of the last list read a page at a time. */
   pages: { ids: string[]; cursor?: string }[] = [];
+  /** The ids of another walker's records, to check they are left alone. */
+  others: string[] = [];
   envelope: Json | null = null;
   usedAuth = true;
 
@@ -175,11 +177,11 @@ export class ApiWorld extends World {
   }
 
   historyTable(eventName: string): string {
-    return { WalkScheduled: "walk_scheduled_events", WalkRescheduled: "walk_rescheduled_events", WalkCompleted: "walk_completed_events", WalkCancelled: "walk_cancelled_events" }[eventName]!;
+    return { WalkScheduled: "walk_scheduled_events", WalkRescheduled: "walk_rescheduled_events", WalkCompleted: "walk_completed_events", WalkCancelled: "walk_cancelled_events", WalkReopened: "walk_reopened_events" }[eventName]!;
   }
 
   eventType(eventName: string): string {
-    return { WalkScheduled: "com.hungovercoders.walks.scheduled.v1", WalkRescheduled: "com.hungovercoders.walks.rescheduled.v1", WalkCompleted: "com.hungovercoders.walks.completed.v1", WalkCancelled: "com.hungovercoders.walks.cancelled.v1" }[eventName]!;
+    return { WalkScheduled: "com.hungovercoders.walks.scheduled.v1", WalkRescheduled: "com.hungovercoders.walks.rescheduled.v1", WalkCompleted: "com.hungovercoders.walks.completed.v1", WalkCancelled: "com.hungovercoders.walks.cancelled.v1", WalkReopened: "com.hungovercoders.walks.reopened.v1" }[eventName]!;
   }
 
   async outboxFor(walkId: string, eventName?: string): Promise<Json[]> {

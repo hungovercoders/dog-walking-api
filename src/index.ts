@@ -5,6 +5,7 @@ import { database } from "./db";
 import { consumeDeadLetters, consumeEvents, DEAD_LETTER_QUEUE, pruneOutbox, raiseAlerts, replayFailures } from "./events/failures";
 import { relayOutbox } from "./events/outbox";
 import { problem } from "./problem";
+import { accountRoutes, forgetClosedAccounts } from "./routes/account";
 import { clientRoutes } from "./routes/clients";
 import { dogRoutes } from "./routes/dogs";
 import { walkRoutes } from "./routes/walks";
@@ -39,13 +40,14 @@ app.use("/__test/*", async (c, next) => {
 });
 app.route("/__test", testRoutes);
 
-for (const prefix of ["/clients", "/dogs", "/walks"]) {
+for (const prefix of ["/clients", "/dogs", "/walks", "/account"]) {
   app.use(prefix, requireWalker);
   app.use(`${prefix}/*`, requireWalker);
 }
 app.route("/clients", clientRoutes);
 app.route("/dogs", dogRoutes);
 app.route("/walks", walkRoutes);
+app.route("/account", accountRoutes);
 
 export default {
   fetch: app.fetch,
@@ -66,6 +68,7 @@ export default {
       "failed event replay": () => replayFailures(db),
       alerts: () => raiseAlerts(db, env.ALERT_WEBHOOK_URL),
       "outbox pruning": () => pruneOutbox(db),
+      "closed accounts": () => forgetClosedAccounts(db),
     };
     for (const [name, job] of Object.entries(jobs)) {
       try {

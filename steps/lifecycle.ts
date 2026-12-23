@@ -263,8 +263,9 @@ Then("the walk's booking notes are unchanged", async function (this: ApiWorld) {
   assert.equal((await this.refreshWalk()).notes, this.before!.notes);
 });
 
-Then("the walk carries no completion_notes when fetched via getWalk", async function (this: ApiWorld) {
-  assert.equal((await this.refreshWalk()).completion_notes, undefined);
+Then(/^the walk carries no (.+) when fetched via getWalk$/, async function (this: ApiWorld, fields: string) {
+  const walk = await this.refreshWalk();
+  for (const field of fieldList(fields.replace(" or ", ", "))) assert.equal(walk[field], undefined, `${field} is absent`);
 });
 
 Then("clearing the completion_notes with an empty string via updateWalk leaves the walk with none", async function (this: ApiWorld) {
@@ -272,3 +273,52 @@ Then("clearing the completion_notes with an empty string via updateWalk leaves t
   this.expectStatus(200, "clearing the completion_notes");
   assert.equal((await this.refreshWalk()).completion_notes, undefined);
 });
+
+// --- undo
+
+When(/^the walk (?:is|was) reopened via reopenWalk$/, async function (this: ApiWorld) {
+  this.before = this.currentWalk;
+  await this.call("POST", `/walks/${this.currentWalk!.walk_id}/reopen`);
+  if (this.last.status === 200) this.currentWalk = this.last.body;
+});
+
+Given("the walk was completed with the report {string} via completeWalk", async function (this: ApiWorld, report: string) {
+  await this.call("POST", `/walks/${this.currentWalk!.walk_id}/complete`, { completion_notes: report });
+  this.expectStatus(200, "completing the walk");
+  this.currentWalk = this.last.body;
+});
+
+Given("{int} minutes have passed", async function (this: ApiWorld, minutes: number) {
+  const reply = await this.harness("POST", "/age", { walk_id: this.currentWalk!.walk_id, minutes });
+  assert.equal(reply.status, 200);
+});
+
+Then("the walk still carries its started_at", function (this: ApiWorld) {
+  assert.ok(this.before!.started_at, "the walk had a started_at to keep");
+  assert.equal(this.last.body!.started_at, this.before!.started_at);
+});
+
+Then("no {string} event is published for the walk", async function (this: ApiWorld, eventName: string) {
+  // The walk's other events are there, so an empty answer means something.
+  assert.ok((await this.outboxFor(this.currentWalk!.walk_id)).length > 0, "the walk's events can be read");
+  assert.deepEqual(await this.outboxFor(this.currentWalk!.walk_id, eventName), []);
+});
+
+Then(
+  "its reversed_event_id is that of the walk's {string} event, and its reversed_status is {string}",
+  async function (this: ApiWorld, eventName: string, status: string) {
+    const [reversed] = await this.outboxFor(this.currentWalk!.walk_id, eventName);
+    assert.ok(reversed, `the walk has a ${eventName} event`);
+    assert.equal(this.envelope!.data.reversed_event_id, reversed.event_id);
+    assert.equal(this.envelope!.data.reversed_status, status);
+  },
+);
+
+Then(
+  "the history table {word} carries one row for the walk with that reversed_event_id as its event_id",
+  async function (this: ApiWorld, table: string) {
+    const [reopened] = await this.historyFor("walk_reopened_events", this.currentWalk!.walk_id);
+    const rows = await this.historyFor(table, this.currentWalk!.walk_id);
+    assert.deepEqual(rows.map((r) => r.event_id), [reopened!.reversed_event_id]);
+  },
+);

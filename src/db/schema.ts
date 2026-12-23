@@ -140,6 +140,22 @@ export const walk_cancelled_events = sqliteTable("walk_cancelled_events", {
   reason: text().notNull(),
 });
 
+/** A completion or cancellation the walker undid. */
+export const walk_reopened_events = sqliteTable("walk_reopened_events", {
+  ...envelopeColumns,
+  reopened_at: text().notNull(),
+  reversed_event_id: text().notNull(),
+  reversed_status: text().notNull(),
+});
+
+/** Walkers who closed their account, and when. An event of theirs may still be
+ * on its way through the queue: this is how the history knows not to keep it.
+ * The rows are pruned once nothing can still be in flight. */
+export const closed_accounts = sqliteTable("closed_accounts", {
+  walker_id: text().primaryKey(),
+  closed_at: text().notNull(),
+});
+
 /** Walk events that could not be written to the history, kept until replayed. */
 export const failed_events = sqliteTable("failed_events", {
   event_id: text().primaryKey(),

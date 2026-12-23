@@ -63,7 +63,8 @@ when they are red (one-time settings in its header).
 Test-only surface, mounted only when `AUTH_MODE=test`: `POST /__test/reset`
 (fixtures), `GET /__test/history/<table>?walk_id=`, `GET
 /__test/outbox?subject=`, `POST /__test/flags` (`publication_unavailable`),
-`POST /__test/relay`, `POST /__test/replay`. `TEST_DEFAULT_WALKER` lets a
+`POST /__test/relay`, `POST /__test/replay`, `POST /__test/age` (moves a walk's
+start, completion or cancellation into the past). `TEST_DEFAULT_WALKER` lets a
 runner that cannot send headers (Microcks) act as the fixtures' walker; it
 is ignored outside test mode.
 
@@ -74,8 +75,8 @@ Every state change that promises an event writes the aggregate row and an
 `dog-walking-events` queue after the request (and every five minutes from
 a cron trigger, so a queue outage delays events but never loses them).
 The queue consumer writes `walk_scheduled_events`, `walk_rescheduled_events`,
-`walk_completed_events` and `walk_cancelled_events` with `INSERT OR IGNORE`
-on the envelope id.
+`walk_completed_events`, `walk_cancelled_events` and `walk_reopened_events`
+with `INSERT OR IGNORE` on the envelope id.
 See the spec's `docs/adr-001-outbox.md`.
 
 An event that still cannot be written to the history after 10 retries is kept
@@ -96,6 +97,11 @@ The cron job replays them within five minutes. An event that reaches the
 history leaves the table; one that fails again stays there and is alerted on
 again. Replaying is always safe, because the history ignores an event id it
 already has.
+
+Closing an account (`DELETE /account`) deletes every row the walker has, the
+history and the outbox included. An event of theirs may still be in the queue,
+so their walker id and the time stay in `closed_accounts` for 14 days, and the
+consumer drops events older than that time.
 
 Outbox rows are deleted 30 days after they were published. Unpublished rows
 never are.

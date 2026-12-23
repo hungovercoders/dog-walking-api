@@ -13,6 +13,9 @@ import { outboxRow, relayOutbox } from "../events/outbox";
 const STATUSES = ["scheduled", "in_progress", "completed", "cancelled"] as const;
 const REASONS = ["client_request", "walker_unavailable", "bad_weather", "dog_unwell"] as const;
 
+/** How long after a start, completion or cancellation it can be undone. */
+const UNDO_MINUTES = 10;
+
 /** The most walks one page can carry. */
 const MAX_PAGE = 100;
 
@@ -465,4 +468,63 @@ export const walkRoutes = new Hono<AppEnv>()
         now,
       ),
     }));
+  })
+  .post("/:walk_id/reopen", async (c) => {
+    const db = database(c.env.DB);
+    const walkerId = c.get("walkerId");
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const row = await loadWalk(db, walkerId, c.req.param("walk_id"));
+      if (!row) return notFound(c);
+      const changedAt = { in_progress: row.started_at, completed: row.completed_at, cancelled: row.cancelled_at }[row.status];
+      if (changedAt === undefined) {
+        return problem(c, 409, "walk_not_reopenable", `There is nothing to undo on a ${row.status} walk.`);
+      }
+      const now = nowIso();
+      const tooLate = !changedAt || Date.parse(now) - Date.parse(changedAt) > UNDO_MINUTES * 60_000;
+      if (tooLate) return problem(c, 409, "undo_expired", `This can only be undone for ${UNDO_MINUTES} minutes.`);
+
+      if (row.status !== "completed" && row.status !== "cancelled") {
+        const updated = await db
+          .update(walks)
+          .set({ status: "scheduled", started_at: null })
+          .where(and(eq(walks.walk_id, row.walk_id), eq(walks.status, row.status), eq(walks.started_at, changedAt)))
+          .returning()
+          .get();
+        if (updated) return c.json(toApi(updated));
+        continue;
+      }
+
+      // The event that closed the walk is the last one it had: nothing about a
+      // closed walk that has an event can change.
+      const reversed = row.last_event_id;
+      if (!reversed) return problem(c, 409, "undo_expired", "This walk was closed too long ago to undo.");
+      const event = envelope(
+        TYPES.reopened,
+        {
+          walk_id: row.walk_id,
+          walker_id: walkerId,
+          scheduled_at: row.scheduled_at,
+          reopened_at: now,
+          reversed_event_id: reversed,
+          reversed_status: row.status,
+        },
+        now,
+      );
+      const changes: Partial<WalkRow> = {
+        status: row.started_at ? "in_progress" : "scheduled",
+        completed_at: null,
+        completion_notes: null,
+        cancelled_at: null,
+        cancellation_reason: null,
+      };
+      // Its dogs may have left the roster while it was closed.
+      const bookable = ownsAllDogs(walkerId, row.dog_ids);
+      const condition = and(eq(walks.last_event_id, reversed), bookable);
+      const after = await transition(c, db, row, changes, CHANNELS.reopened, event, condition);
+      if (after) return c.json(toApi(after));
+      if (!(await db.get<{ ok: number }>(sql`SELECT ${bookable} AS ok`))?.ok) {
+        return problem(c, 409, "dog_not_bookable", "A dog on this walk has since been archived or removed.");
+      }
+    }
+    return problem(c, 409, "walk_changed", "The walk kept changing while it was being reopened; try again.");
   });

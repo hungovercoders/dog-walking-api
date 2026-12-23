@@ -13,11 +13,11 @@ const ALLOWED: string[] = [];
 const tables = Object.values(schema).filter((t) => is(t, SQLiteTable)) as SQLiteTable[];
 
 describe("tables that outlive a client", () => {
-  const lasting = tables.filter((t) => /_events$|^outbox$/.test(getTableName(t)));
+  const lasting = tables.filter((t) => /_events$|^outbox$|^closed_accounts$/.test(getTableName(t)));
 
   it("are the history tables and the outbox", () => {
     expect(lasting.map(getTableName)).toEqual(
-      expect.arrayContaining(["outbox", "failed_events", "walk_scheduled_events", "walk_rescheduled_events", "walk_completed_events", "walk_cancelled_events"]),
+      expect.arrayContaining(["outbox", "failed_events", "walk_scheduled_events", "walk_rescheduled_events", "walk_completed_events", "walk_cancelled_events", "walk_reopened_events"]),
     );
   });
 
