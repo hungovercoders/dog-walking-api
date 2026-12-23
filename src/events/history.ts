@@ -6,7 +6,8 @@ import { TYPES, type WalkEvent, type WalkRescheduledData } from "./cloudevents";
  *
  * Idempotent: every table is keyed on the envelope id and the insert is
  * OR IGNORE, so a redelivered or replayed envelope adds no second row. */
-export async function recordHistory(db: Database, event: WalkEvent): Promise<"recorded" | "ignored"> {
+export async function recordHistory(db: Database, event: WalkEvent): Promise<void> {
+  if (!event?.data) throw new Error("not a walk event");
   const base = {
     event_id: event.id,
     event_type: event.type,
@@ -27,7 +28,7 @@ export async function recordHistory(db: Database, event: WalkEvent): Promise<"re
         .values({ ...base, duration_minutes: d.duration_minutes, dog_ids: JSON.stringify(d.dog_ids) })
         .onConflictDoNothing()
         .run();
-      return "recorded";
+      return;
     }
     case TYPES.rescheduled: {
       const d = event.data as WalkRescheduledData;
@@ -41,7 +42,7 @@ export async function recordHistory(db: Database, event: WalkEvent): Promise<"re
         })
         .onConflictDoNothing()
         .run();
-      return "recorded";
+      return;
     }
     case TYPES.completed: {
       const d = event.data as {
@@ -61,7 +62,7 @@ export async function recordHistory(db: Database, event: WalkEvent): Promise<"re
         })
         .onConflictDoNothing()
         .run();
-      return "recorded";
+      return;
     }
     case TYPES.cancelled: {
       const d = event.data as { cancelled_at: string; reason: string };
@@ -70,9 +71,10 @@ export async function recordHistory(db: Database, event: WalkEvent): Promise<"re
         .values({ ...base, cancelled_at: d.cancelled_at, reason: d.reason })
         .onConflictDoNothing()
         .run();
-      return "recorded";
+      return;
     }
     default:
-      return "ignored";
+      // Kept as a failed event rather than dropped: a newer version may know it.
+      throw new Error(`unknown event type ${event?.type}`);
   }
 }

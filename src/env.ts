@@ -12,6 +12,10 @@ export type Bindings = Omit<Env, "AUTH_MODE"> & {
    * claim), e.g. the web app's URL. Without it any frontend of the same
    * Clerk instance is trusted. */
   CLERK_AUTHORIZED_PARTIES?: string;
+  /** Where to post an alert when walk events fail: a Slack or Discord incoming
+   * webhook. A secret, because anyone with the URL can post to it. Without it
+   * alerts are only logged. */
+  ALERT_WEBHOOK_URL?: string;
   /** AUTH_MODE=test only: the walker an unauthenticated request acts as, so
    * a contract-test runner that cannot send headers can still exercise the
    * fixtures. Unset, a missing token is a 401 exactly as in production. */

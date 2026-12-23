@@ -12,6 +12,7 @@ import { database } from "./db";
 import {
   clients,
   dogs,
+  failed_events,
   outbox,
   test_flags,
   walk_cancelled_events,
@@ -41,6 +42,7 @@ export async function seedFixtures(d1: D1Database) {
     db.delete(walk_completed_events),
     db.delete(walk_rescheduled_events),
     db.delete(walk_scheduled_events),
+    db.delete(failed_events),
     db.delete(outbox),
     db.delete(walks),
     db.delete(dogs),
