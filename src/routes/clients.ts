@@ -1,37 +1,66 @@
-import { Hono } from "hono";
-import { and, desc, eq } from "drizzle-orm";
+import { Hono, type Context } from "hono";
+import { and, desc, eq, isNull } from "drizzle-orm";
 import { z } from "zod";
 import type { AppEnv } from "../env";
 import { database } from "../db";
 import { clients } from "../db/schema";
 import { emptyAsNull, nowIso, problem, scoped } from "../problem";
-import { parseBody } from "../validate";
+import { includeArchived, parseBody } from "../validate";
 
 const name = z.string().trim().min(1, "name must not be blank");
 const email = z.email("email must be an email address");
 
-const CreateClient = z.strictObject({
-  name,
-  email: email.optional(),
+const details = {
   phone: z.string().optional(),
   address: z.string().optional(),
   notes: z.string().optional(),
-});
+  vet_name: z.string().optional(),
+  vet_phone: z.string().optional(),
+  emergency_contact_name: z.string().optional(),
+  emergency_contact_phone: z.string().optional(),
+};
+const CreateClient = z.strictObject({ name, email: email.optional(), ...details });
 const UpdateClient = z.strictObject({
   name: name.optional(),
   email: z.union([email, z.literal("")]).optional(),
-  phone: z.string().optional(),
-  address: z.string().optional(),
-  notes: z.string().optional(),
+  ...details,
 });
+
+/** SQL: the walk belongs to client ?1 - recorded on it when it was booked, or
+ * through a dog the client still has (walks booked before that was recorded). */
+const CLIENTS_WALK = `(EXISTS (SELECT 1 FROM json_each(walks.client_ids) AS c WHERE c.value = ?1)
+  OR EXISTS (SELECT 1 FROM json_each(walks.dog_ids) AS booked
+             JOIN dogs ON dogs.dog_id = booked.value WHERE dogs.client_id = ?1))`;
+
+/** SQL: none of client ?1's walks (walker ?2) is open. */
+const NO_OPEN_WALK = `NOT EXISTS (SELECT 1 FROM walks WHERE walks.walker_id = ?2
+  AND walks.status IN ('scheduled', 'in_progress') AND ${CLIENTS_WALK})`;
+
+function notFound(c: Context<AppEnv>) {
+  return problem(c, 404, "client_not_found", `No client ${c.req.param("client_id")}`);
+}
+
+function loadClient(c: Context<AppEnv>) {
+  return database(c.env.DB)
+    .select()
+    .from(clients)
+    .where(and(eq(clients.walker_id, c.get("walkerId")), eq(clients.client_id, c.req.param("client_id") ?? "")))
+    .get();
+}
+
+function hasOpenWalks(c: Context<AppEnv>) {
+  return problem(c, 409, "dog_has_open_walks", "One of this client's dogs is booked on an open walk; complete or cancel it first.");
+}
 
 export const clientRoutes = new Hono<AppEnv>()
   .get("/", async (c) => {
+    const archived = includeArchived(c, "invalid_client");
+    if (!archived.ok) return archived.response;
     const db = database(c.env.DB);
     const rows = await db
       .select()
       .from(clients)
-      .where(eq(clients.walker_id, c.get("walkerId")))
+      .where(and(eq(clients.walker_id, c.get("walkerId")), archived.value ? undefined : isNull(clients.archived_at)))
       .orderBy(desc(clients.created_at), desc(clients.client_id))
       .all();
     return c.json({ clients: rows.map(scoped) });
@@ -48,20 +77,19 @@ export const clientRoutes = new Hono<AppEnv>()
       phone: body.value.phone || null,
       address: body.value.address || null,
       notes: body.value.notes || null,
+      vet_name: body.value.vet_name || null,
+      vet_phone: body.value.vet_phone || null,
+      emergency_contact_name: body.value.emergency_contact_name || null,
+      emergency_contact_phone: body.value.emergency_contact_phone || null,
+      archived_at: null,
       created_at: nowIso(),
     };
     await db.insert(clients).values(row).run();
     return c.json(scoped(row), 201);
   })
   .get("/:client_id", async (c) => {
-    const db = database(c.env.DB);
-    const row = await db
-      .select()
-      .from(clients)
-      .where(and(eq(clients.walker_id, c.get("walkerId")), eq(clients.client_id, c.req.param("client_id"))))
-      .get();
-    if (!row) return problem(c, 404, "client_not_found", `No client ${c.req.param("client_id")}`);
-    return c.json(scoped(row));
+    const row = await loadClient(c);
+    return row ? c.json(scoped(row)) : notFound(c);
   })
   .patch("/:client_id", async (c) => {
     const body = await parseBody(c, UpdateClient, "invalid_client");
@@ -75,26 +103,55 @@ export const clientRoutes = new Hono<AppEnv>()
       .where(where)
       .returning()
       .get();
-    if (!row) return problem(c, 404, "client_not_found", `No client ${c.req.param("client_id")}`);
+    if (!row) return notFound(c);
     return c.json(scoped(row));
   })
-  .delete("/:client_id", async (c) => {
+  .post("/:client_id/archive", async (c) => {
     const walkerId = c.get("walkerId");
     const clientId = c.req.param("client_id");
-    // One statement, so a walk booked meanwhile cannot slip between check and delete.
-    const result = await c.env.DB.prepare(
-      `DELETE FROM clients WHERE client_id = ?1 AND walker_id = ?2 AND NOT EXISTS (
-         SELECT 1 FROM walks, json_each(walks.dog_ids) AS booked
-         JOIN dogs ON dogs.dog_id = booked.value
-         WHERE dogs.client_id = ?1 AND walks.walker_id = ?2 AND walks.status IN ('scheduled', 'in_progress'))`,
-    )
-      .bind(clientId, walkerId)
-      .run();
-    if (result.meta.changes > 0) return c.body(null, 204);
-    const db = database(c.env.DB);
-    const where = and(eq(clients.walker_id, walkerId), eq(clients.client_id, clientId));
-    if (!(await db.select({ client_id: clients.client_id }).from(clients).where(where).get())) {
-      return problem(c, 404, "client_not_found", `No client ${clientId}`);
-    }
-    return problem(c, 409, "dog_has_open_walks", "One of this client's dogs is booked on an open walk; complete or cancel it first.");
+    const now = nowIso();
+    // One batch, so a walk booked meanwhile cannot slip between the check and
+    // the change. The dogs share the client's archived_at: that is how a
+    // restore tells them from a dog archived on its own.
+    const [, archived] = await c.env.DB.batch([
+      c.env.DB.prepare(
+        `UPDATE dogs SET archived_at = ?3 WHERE client_id = ?1 AND walker_id = ?2 AND archived_at IS NULL
+           AND EXISTS (SELECT 1 FROM clients WHERE client_id = ?1 AND archived_at IS NULL) AND ${NO_OPEN_WALK}`,
+      ).bind(clientId, walkerId, now),
+      c.env.DB.prepare(
+        `UPDATE clients SET archived_at = ?3 WHERE client_id = ?1 AND walker_id = ?2 AND archived_at IS NULL AND ${NO_OPEN_WALK}`,
+      ).bind(clientId, walkerId, now),
+    ]);
+    const row = await loadClient(c);
+    if (!row) return notFound(c);
+    if (!archived?.meta.changes && row.archived_at === null) return hasOpenWalks(c);
+    return c.json(scoped(row));
+  })
+  .post("/:client_id/restore", async (c) => {
+    const ids = [c.req.param("client_id"), c.get("walkerId")];
+    await c.env.DB.batch([
+      c.env.DB.prepare(
+        `UPDATE dogs SET archived_at = NULL WHERE client_id = ?1 AND walker_id = ?2
+           AND archived_at = (SELECT archived_at FROM clients WHERE client_id = ?1)`,
+      ).bind(...ids),
+      c.env.DB.prepare("UPDATE clients SET archived_at = NULL WHERE client_id = ?1 AND walker_id = ?2").bind(...ids),
+    ]);
+    const row = await loadClient(c);
+    return row ? c.json(scoped(row)) : notFound(c);
+  })
+  .delete("/:client_id", async (c) => {
+    const ids = [c.req.param("client_id"), c.get("walkerId")];
+    // One batch, so a walk booked meanwhile cannot slip between check and
+    // delete. What was written about the client's walks goes with them: it can
+    // describe their home (clients ADR-002).
+    const [, deleted] = await c.env.DB.batch([
+      c.env.DB.prepare(
+        `UPDATE walks SET notes = NULL, completion_notes = NULL WHERE walker_id = ?2 AND ${CLIENTS_WALK}
+           AND EXISTS (SELECT 1 FROM clients WHERE client_id = ?1 AND walker_id = ?2)
+           AND ${NO_OPEN_WALK}`,
+      ).bind(...ids),
+      c.env.DB.prepare(`DELETE FROM clients WHERE client_id = ?1 AND walker_id = ?2 AND ${NO_OPEN_WALK}`).bind(...ids),
+    ]);
+    if (deleted?.meta.changes) return c.body(null, 204);
+    return (await loadClient(c)) ? hasOpenWalks(c) : notFound(c);
   });

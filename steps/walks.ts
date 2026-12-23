@@ -35,7 +35,10 @@ When(/^the walker schedules a walk with (.+) via scheduleWalk$/, async function 
   };
   if (problem === "no dog_ids") payload.dog_ids = [];
   else if (problem === "a dog_id that is not one of the walker's dogs") payload.dog_ids = [crypto.randomUUID()];
-  else if (problem === "a duration_minutes of 0") payload.duration_minutes = 0;
+  else if (problem === "a dog_id of an archived dog") {
+    await this.call("POST", `/dogs/${biscuit.dog_id}/archive`);
+    this.expectStatus(200, "archiving the dog");
+  } else if (problem === "a duration_minutes of 0") payload.duration_minutes = 0;
   else assert.fail(`unknown problem: ${problem}`);
   await this.call("POST", "/walks", payload);
 });
@@ -181,20 +184,22 @@ Then(/^the walk carries the (walk_id.+)$/, function (this: ApiWorld, fields: str
   assert.equal(this.last.body!.walk_id, this.currentWalk!.walk_id);
 });
 
-When(
-  /^the walks are listed via listWalks with (a scheduled_from that is not a date-time|a scheduled_to that is not a date-time|a status outside the declared statuses)$/,
-  async function (this: ApiWorld, filter: string) {
-  const query =
-    filter === "a scheduled_from that is not a date-time"
-      ? "scheduled_from=next-tuesday"
-      : filter === "a scheduled_to that is not a date-time"
-        ? "scheduled_to=2026-13-45"
-        : filter === "a status outside the declared statuses"
-          ? "status=postponed"
-          : assert.fail(`unknown filter: ${filter}`);
-    await this.call("GET", `/walks?${query}`);
-  },
-);
+const MALFORMED: Record<string, string> = {
+  "a scheduled_from that is not a date-time": "scheduled_from=next-tuesday",
+  "a scheduled_to that is not a date-time": "scheduled_to=2026-13-45",
+  "a status outside the declared statuses": "status=postponed",
+  "a dog_id that is not a uuid": "dog_id=biscuit",
+  "a client_id that is not a uuid": "client_id=alice",
+  "an order outside the declared orders": "order=random",
+  "a limit of 0": "limit=0",
+  "a limit of 101": "limit=101",
+  "a cursor this API did not issue": "cursor=page-2",
+};
+
+When(/^the walks are listed via listWalks with (an? (?!page).+)$/, async function (this: ApiWorld, filter: string) {
+  const query = MALFORMED[filter] ?? assert.fail(`unknown filter: ${filter}`);
+  await this.call("GET", `/walks?${query}`);
+});
 
 When("the walk's notes are cleared with an empty string via updateWalk", async function (this: ApiWorld) {
   this.before = this.currentWalk;
@@ -239,4 +244,71 @@ When("the walker schedules a walk for {string} with empty notes via scheduleWalk
     dog_ids: [(await this.ensureDog(dog)).dog_id],
     notes: "",
   });
+});
+
+When("the walk's dog_ids are changed to {string} via updateWalk", async function (this: ApiWorld, dog: string) {
+  await this.call("PATCH", `/walks/${this.currentWalk!.walk_id}`, { dog_ids: [this.dogs.get(dog)!.dog_id] });
+});
+
+// --- a dog's or a client's walks, and paging
+
+Given("the walker scheduled a walk for {string}, another client's dog", async function (this: ApiWorld, dog: string) {
+  await this.createDog(dog, await this.createClient(`Owner of ${dog}`));
+  await this.scheduleWalk([dog]);
+});
+
+When("the walks are listed via listWalks with the dog_id of {string}", async function (this: ApiWorld, dog: string) {
+  await this.call("GET", `/walks?dog_id=${this.dogs.get(dog)!.dog_id}`);
+});
+
+When("the walks are listed via listWalks with the client_id of the owner of {string}", async function (this: ApiWorld, dog: string) {
+  await this.call("GET", `/walks?client_id=${this.dogs.get(dog)!.client_id}`);
+});
+
+When("the walker {string} lists walks with the dog_id of {string} via listWalks", async function (this: ApiWorld, walker: string, dog: string) {
+  this.currentWalker = walker;
+  await this.call("GET", `/walks?dog_id=${this.dogs.get(dog)!.dog_id}`);
+});
+
+When("the walks are listed via listWalks with order {string}", async function (this: ApiWorld, order: string) {
+  await this.call("GET", `/walks?order=${order}`);
+});
+
+Then("the walks list carries the {string} walk", function (this: ApiWorld, dog: string) {
+  assert.ok(listedWalkIds(this).includes(this.walks.get(dog)!.walk_id), `the ${dog} walk is listed`);
+});
+
+Then("the walks list is empty", function (this: ApiWorld) {
+  assert.deepEqual(listedWalkIds(this), []);
+});
+
+Given("the walker scheduled 5 walks for {string}, two of them at the same time", async function (this: ApiWorld, dog: string) {
+  for (const day of ["04", "02", "05", "02", "01"]) await this.scheduleWalk([dog], { at: `2026-11-${day}T09:00:00Z` });
+});
+
+When(
+  "the walks are listed a page at a time via listWalks with limit {int} and order {string}",
+  async function (this: ApiWorld, limit: number, order: string) {
+    await this.call("GET", `/walks?order=${order}`);
+    this.given = { all: listedWalkIds(this) };
+    this.pages = [];
+    let cursor: string | undefined;
+    do {
+      await this.call("GET", `/walks?order=${order}&limit=${limit}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`);
+      this.expectStatus(200, "listing a page of walks");
+      cursor = this.last.body!.next_cursor;
+      this.pages.push({ ids: listedWalkIds(this), cursor });
+    } while (cursor && this.pages.length < 10);
+  },
+);
+
+Then("there are {int} pages, and only the last carries no next_cursor", function (this: ApiWorld, count: number) {
+  // The loop above stops at the first page without a cursor, so the count says the rest.
+  assert.equal(this.pages.length, count);
+  assert.equal(this.pages.at(-1)!.cursor, undefined);
+});
+
+Then("the pages together are the same walks, in the same order, as listing them without a limit", function (this: ApiWorld) {
+  assert.equal(this.given.all.length, 5);
+  assert.deepEqual(this.pages.flatMap((p) => p.ids), this.given.all);
 });

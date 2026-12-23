@@ -31,3 +31,14 @@ export async function parseBody<S extends z.ZodType>(
   }
   return { ok: true, value: parsed.data };
 }
+
+/** The include_archived filter of the roster lists. */
+export function includeArchived(
+  c: Context,
+  error_code: string,
+): { ok: true; value: boolean } | { ok: false; response: Response } {
+  const raw = c.req.query("include_archived");
+  if (raw === undefined || raw === "false") return { ok: true, value: false };
+  if (raw === "true") return { ok: true, value: true };
+  return { ok: false, response: problem(c, 400, error_code, "include_archived must be true or false") };
+}

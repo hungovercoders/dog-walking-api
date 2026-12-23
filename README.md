@@ -46,7 +46,8 @@ For Clerk locally, copy `.dev.vars.example` to `.dev.vars` with your
 
 1. `task features` - the pinned feature files, bound strictly by
    `steps/*.ts`, against a worker `scripts/with-worker.mjs` starts on a
-   fresh local D1 (85 scenarios).
+   fresh local D1 (127 scenarios), plus this repo's own `features/`, for what
+   the contracts promise but cannot observe, such as erasure.
 2. `task features:null` - the same suite against the spec toolchain's null
    service, which answers `200 {}` to everything; zero scenarios may pass.
 3. `task schemathesis` - schema fuzz of both OpenAPI surfaces against a

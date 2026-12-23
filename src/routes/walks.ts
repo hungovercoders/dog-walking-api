@@ -1,5 +1,5 @@
 import { Hono, type Context } from "hono";
-import { and, asc, eq, getTableColumns, gte, isNull, lt, sql, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, getTableColumns, gte, isNull, lt, sql, type SQL } from "drizzle-orm";
 import { SQLiteSyncDialect } from "drizzle-orm/sqlite-core";
 import { z } from "zod";
 import type { AppEnv } from "../env";
@@ -12,6 +12,9 @@ import { outboxRow, relayOutbox } from "../events/outbox";
 
 const STATUSES = ["scheduled", "in_progress", "completed", "cancelled"] as const;
 const REASONS = ["client_request", "walker_unavailable", "bad_weather", "dog_unwell"] as const;
+
+/** The most walks one page can carry. */
+const MAX_PAGE = 100;
 
 const dateTime = z.iso.datetime({ offset: true, message: "must be an RFC 3339 date-time" });
 const dogIds = z.array(z.uuid("each dog_id must be a uuid")).min(1, "dog_ids needs at least one dog");
@@ -32,7 +35,7 @@ const CancelWalk = z.strictObject({
 type WalkRow = typeof walks.$inferSelect;
 
 function toApi(row: WalkRow) {
-  const { walker_id: _w, last_event_id: _e, ...rest } = row;
+  const { walker_id: _w, last_event_id: _e, client_ids: _c, ...rest } = row;
   return present({ ...rest, dog_ids: JSON.parse(row.dog_ids) as string[] });
 }
 
@@ -67,12 +70,35 @@ export function movedBooking(
 
 const dialect = new SQLiteSyncDialect();
 
-/** Every id in the JSON array `idsJson` is a dog of `walkerId`: one bound
+/** Every id in the JSON array `idsJson` is an unarchived dog of `walkerId`: one bound
  * parameter however many dogs, checked inside the statement that writes the
- * walk, so a dog removed meanwhile cannot be booked. */
+ * walk, so a dog removed or archived meanwhile cannot be booked. */
 function ownsAllDogs(walkerId: string, idsJson: string): SQL {
-  return sql`(SELECT count(*) FROM ${dogs} WHERE ${dogs.walker_id} = ${walkerId}
+  return sql`(SELECT count(*) FROM ${dogs} WHERE ${dogs.walker_id} = ${walkerId} AND ${dogs.archived_at} IS NULL
     AND ${dogs.dog_id} IN (SELECT value FROM json_each(${idsJson}))) = json_array_length(${idsJson})`;
+}
+
+/** The walk's client_ids for the dogs in `idsJson`, read in the statement that
+ * writes them. A dog never moves between clients, so this stays right. */
+function clientsOf(idsJson: string): SQL<string> {
+  return sql<string>`(SELECT json_group_array(DISTINCT ${dogs.client_id}) FROM ${dogs}
+    WHERE ${dogs.dog_id} IN (SELECT value FROM json_each(${idsJson})))`;
+}
+
+/** The order of a list of walks: total, so a cursor names one place in it. */
+const SORT = [walks.scheduled_at, walks.created_at, walks.walk_id] as const;
+const Cursor = z.tuple([z.iso.datetime(), z.iso.datetime(), z.uuid()]);
+
+function cursorAfter(row: WalkRow): string {
+  return btoa(JSON.stringify([row.scheduled_at, row.created_at, row.walk_id]));
+}
+
+function readCursor(raw: string): z.output<typeof Cursor> | null {
+  try {
+    return Cursor.parse(JSON.parse(atob(raw)));
+  } catch {
+    return null;
+  }
 }
 
 /** INSERT the walk only WHERE `condition` holds. The columns come from the
@@ -86,7 +112,7 @@ function insertWalkWhere(row: WalkRow, condition: SQL) {
       keys.map((k) => sql.identifier(columns[k].name)),
       sql`, `,
     )}) SELECT ${sql.join(
-      keys.map((k) => sql`${row[k]}`),
+      keys.map((k) => (k === "client_ids" ? clientsOf(row.dog_ids) : sql`${row[k]}`)),
       sql`, `,
     )} WHERE ${condition}`,
   );
@@ -132,7 +158,11 @@ async function transition(
   const ob = outboxRow(channel, event);
   const update = db
     .update(walks)
-    .set({ ...changes, last_event_id: event.id })
+    .set({
+      ...changes,
+      ...(changes.dog_ids === undefined ? {} : { client_ids: clientsOf(changes.dog_ids) }),
+      last_event_id: event.id,
+    })
     .where(
       and(
         eq(walks.walk_id, row.walk_id),
@@ -209,13 +239,52 @@ export const walkRoutes = new Hono<AppEnv>()
       }
       conditions.push(eq(walks.status, status));
     }
-    const rows = await db
+    const dogId = c.req.query("dog_id");
+    if (dogId !== undefined) {
+      if (!z.uuid().safeParse(dogId).success) return problem(c, 400, "invalid_walk", "dog_id must be a uuid");
+      conditions.push(sql`EXISTS (SELECT 1 FROM json_each(${walks.dog_ids}) WHERE value = ${dogId})`);
+    }
+    const clientId = c.req.query("client_id");
+    if (clientId !== undefined) {
+      if (!z.uuid().safeParse(clientId).success) return problem(c, 400, "invalid_walk", "client_id must be a uuid");
+      // As recorded when the walk was booked, or through a dog the client
+      // still has, for a walk booked before that was recorded.
+      conditions.push(sql`(EXISTS (SELECT 1 FROM json_each(${walks.client_ids}) WHERE value = ${clientId})
+        OR EXISTS (SELECT 1 FROM json_each(${walks.dog_ids}) AS booked
+                   JOIN ${dogs} ON ${dogs.dog_id} = booked.value WHERE ${dogs.client_id} = ${clientId}))`);
+    }
+    const order = c.req.query("order") ?? "soonest_first";
+    if (order !== "soonest_first" && order !== "latest_first") {
+      return problem(c, 400, "invalid_walk", "order must be soonest_first or latest_first");
+    }
+    const rawLimit = c.req.query("limit");
+    const limit = rawLimit === undefined ? undefined : /^\d{1,3}$/.test(rawLimit) ? Number(rawLimit) : NaN;
+    if (limit !== undefined && !(limit >= 1 && limit <= MAX_PAGE)) {
+      return problem(c, 400, "invalid_walk", `limit must be a whole number from 1 to ${MAX_PAGE}`);
+    }
+    const rawCursor = c.req.query("cursor");
+    if (rawCursor !== undefined) {
+      const at = readCursor(rawCursor);
+      if (!at) return problem(c, 400, "invalid_walk", "cursor must be the next_cursor of a previous page");
+      const place = sql`(${sql.join(SORT.map((column) => sql`${column}`), sql`, `)})`;
+      const after = sql`(${at[0]}, ${at[1]}, ${at[2]})`;
+      conditions.push(order === "latest_first" ? sql`${place} < ${after}` : sql`${place} > ${after}`);
+    }
+    const direction = order === "latest_first" ? desc : asc;
+    const query = db
       .select()
       .from(walks)
       .where(and(...conditions))
-      .orderBy(asc(walks.scheduled_at), asc(walks.created_at))
-      .all();
-    return c.json({ walks: rows.map(toApi) });
+      .orderBy(...SORT.map((column) => direction(column)))
+      .$dynamic();
+    // One more than asked for, to know whether there is another page.
+    const rows = await (limit === undefined ? query : query.limit(limit + 1)).all();
+    const page = limit === undefined ? rows : rows.slice(0, limit);
+    const last = page.at(-1);
+    return c.json({
+      walks: page.map(toApi),
+      ...(rows.length > page.length && last ? { next_cursor: cursorAfter(last) } : {}),
+    });
   })
   .post("/", async (c) => {
     const body = await parseBody(c, ScheduleWalk, "invalid_walk");
@@ -230,6 +299,7 @@ export const walkRoutes = new Hono<AppEnv>()
       scheduled_at: utc(body.value.scheduled_at),
       duration_minutes: body.value.duration_minutes,
       dog_ids: JSON.stringify(dogIds),
+      client_ids: null, // insertWalkWhere looks them up
       status: "scheduled",
       notes: body.value.notes || null,
       completion_notes: null,
@@ -265,7 +335,7 @@ export const walkRoutes = new Hono<AppEnv>()
         )
         .bind(ob.event_id, ob.channel, ob.subject, ob.envelope, ob.created_at),
     ]);
-    if (!inserted?.meta.changes) return problem(c, 400, "invalid_walk", "every dog_id must be one of your dogs");
+    if (!inserted?.meta.changes) return problem(c, 400, "invalid_walk", "every dog_id must be one of your dogs, and not an archived one");
     relayLater(c, db);
     return c.json(toApi(row), 201);
   })
@@ -316,7 +386,7 @@ export const walkRoutes = new Hono<AppEnv>()
         const after = await transition(c, db, row, { ...changes, ...moved }, CHANNELS.rescheduled, event, owned);
         if (after) return c.json(toApi(after));
         if (owned && !(await db.get<{ ok: number }>(sql`SELECT ${owned} AS ok`))?.ok) {
-          return problem(c, 400, "invalid_walk", "every dog_id must be one of your dogs");
+          return problem(c, 400, "invalid_walk", "every dog_id must be one of your dogs, and not an archived one");
         }
         continue;
       }
