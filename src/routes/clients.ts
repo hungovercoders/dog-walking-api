@@ -4,7 +4,7 @@ import { z } from "zod";
 import type { AppEnv } from "../env";
 import { database } from "../db";
 import { clients } from "../db/schema";
-import { clearingEmpty, nowIso, problem, scoped } from "../problem";
+import { emptyAsNull, nowIso, problem, scoped } from "../problem";
 import { parseBody } from "../validate";
 
 const name = z.string().trim().min(1, "name must not be blank");
@@ -43,7 +43,11 @@ export const clientRoutes = new Hono<AppEnv>()
     const row = {
       client_id: crypto.randomUUID(),
       walker_id: c.get("walkerId"),
-      ...body.value,
+      name: body.value.name,
+      email: body.value.email ?? null,
+      phone: body.value.phone || null,
+      address: body.value.address || null,
+      notes: body.value.notes || null,
       created_at: nowIso(),
     };
     await db.insert(clients).values(row).run();
@@ -67,7 +71,7 @@ export const clientRoutes = new Hono<AppEnv>()
     // An empty patch still has to answer with the row, so touch a column it already has.
     const row = await db
       .update(clients)
-      .set(Object.keys(body.value).length > 0 ? (clearingEmpty(body.value) as Partial<typeof clients.$inferInsert>) : { client_id: c.req.param("client_id") })
+      .set(Object.keys(body.value).length > 0 ? (emptyAsNull(body.value) as Partial<typeof clients.$inferInsert>) : { client_id: c.req.param("client_id") })
       .where(where)
       .returning()
       .get();

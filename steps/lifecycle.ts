@@ -141,9 +141,7 @@ Then(/^the data carries the (.+)$/, function (this: ApiWorld, fields: string) {
 
 Then("handlers dedupe on the envelope id, not the natural key", async function (this: ApiWorld) {
   const env = this.envelope!;
-  const table = Object.values({ s: "walk_scheduled_events", c: "walk_completed_events", x: "walk_cancelled_events" }).find(
-    (t) => t.includes(env.type.split(".").at(-2)!),
-  )!;
+  const table = `walk_${env.type.split(".").at(-2)}_events`;
   const before = await this.historyFor(table, this.currentWalk!.walk_id);
   assert.equal(before.length, 1);
   const replay = await this.harness("POST", "/replay", { event_id: env.id });
@@ -154,7 +152,45 @@ Then("handlers dedupe on the envelope id, not the natural key", async function (
   assert.equal(after[0]!.event_id, env.id, "the row is keyed on the envelope id, not walk_id");
 });
 
+Then(
+  "the data's previous_scheduled_at is the old time and its scheduled_at and duration_minutes are the new values",
+  function (this: ApiWorld) {
+    const data = this.envelope!.data;
+    assert.equal(data.previous_scheduled_at, this.before!.scheduled_at);
+    assert.equal(Date.parse(data.scheduled_at), Date.parse(this.updated.scheduled_at));
+    assert.equal(data.duration_minutes, this.updated.duration_minutes);
+  },
+);
+
+Then(/^(\d+) "([^"]+)" events? (?:is|are) committed for the walk$/, async function (this: ApiWorld, count: string, eventName: string) {
+  // Committed in the same batch as the change, so there is nothing to wait for.
+  const reply = await this.harness("GET", `/outbox?subject=${this.currentWalk!.walk_id}`);
+  assert.ok(Array.isArray(reply.body?.rows), "the outbox can be read");
+  assert.equal((await this.outboxFor(this.currentWalk!.walk_id, eventName)).length, Number(count));
+});
+
 // --- the history data contract
+
+Then(
+  /^the history table (\w+) carries (\d+) rows for the walk, each with its (.+)$/,
+  async function (this: ApiWorld, table: string, count: string, fields: string) {
+    const rows = await this.eventually(async () => {
+      const r = await this.historyFor(table, this.currentWalk!.walk_id);
+      return r.length >= Number(count) ? r : null;
+    }, `${count} ${table} rows`);
+    assert.equal(rows.length, Number(count));
+    for (const row of rows) carries(row, fieldList(fields), `the ${table} row`);
+  },
+);
+
+Then("the history table {word} still carries the time the walk was first booked for", async function (this: ApiWorld, table: string) {
+  const rows = await this.eventually(async () => {
+    const r = await this.historyFor(table, this.currentWalk!.walk_id);
+    return r.length > 0 ? r : null;
+  }, `a ${table} row`);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0]!.scheduled_at, this.before!.scheduled_at);
+});
 
 Then(/^the history table (\w+) carries one row for the walk with its (.+)$/, async function (this: ApiWorld, table: string, fields: string) {
   const walkId = this.currentWalk!.walk_id;
@@ -189,4 +225,50 @@ When("the walk is completed with notes that are not text via completeWalk", asyn
 Then("the walk status is still {string} when fetched via getWalk", async function (this: ApiWorld, status: string) {
   const walk = await this.refreshWalk();
   assert.equal(walk.status, status);
+});
+
+// --- the walk report, separate from the booking notes
+
+Given("the walk was left scheduled", async function (this: ApiWorld) {
+  assert.equal((await this.refreshWalk()).status, "scheduled");
+});
+
+When("the walk is completed with completion_notes {string} via completeWalk", async function (this: ApiWorld, report: string) {
+  this.before = this.currentWalk;
+  await this.call("POST", `/walks/${this.currentWalk!.walk_id}/complete`, { completion_notes: report });
+});
+
+When("the walk is completed with empty notes and completion_notes via completeWalk", async function (this: ApiWorld) {
+  this.before = this.currentWalk;
+  await this.call("POST", `/walks/${this.currentWalk!.walk_id}/complete`, { notes: "", completion_notes: "" });
+});
+
+When(/^the walk's completion_notes (?:are|were) changed to "([^"]+)" via updateWalk$/, async function (this: ApiWorld, report: string) {
+  this.before = this.currentWalk;
+  await this.call("PATCH", `/walks/${this.currentWalk!.walk_id}`, { completion_notes: report });
+});
+
+When("the walk's booking notes and completion_notes are changed together via updateWalk", async function (this: ApiWorld) {
+  this.before = this.currentWalk;
+  await this.call("PATCH", `/walks/${this.currentWalk!.walk_id}`, { notes: "New instructions", completion_notes: "A report" });
+});
+
+Then("the walk's completion_notes are {string}", async function (this: ApiWorld, report: string) {
+  assert.equal(this.last.body?.completion_notes, report);
+  assert.equal((await this.refreshWalk()).completion_notes, report, "and they were stored");
+});
+
+Then("the walk's booking notes are unchanged", async function (this: ApiWorld) {
+  assert.ok(this.before!.notes, "the walk had booking notes to keep");
+  assert.equal((await this.refreshWalk()).notes, this.before!.notes);
+});
+
+Then("the walk carries no completion_notes when fetched via getWalk", async function (this: ApiWorld) {
+  assert.equal((await this.refreshWalk()).completion_notes, undefined);
+});
+
+Then("clearing the completion_notes with an empty string via updateWalk leaves the walk with none", async function (this: ApiWorld) {
+  await this.call("PATCH", `/walks/${this.currentWalk!.walk_id}`, { completion_notes: "" });
+  this.expectStatus(200, "clearing the completion_notes");
+  assert.equal((await this.refreshWalk()).completion_notes, undefined);
 });

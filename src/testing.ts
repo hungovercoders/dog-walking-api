@@ -16,6 +16,7 @@ import {
   test_flags,
   walk_cancelled_events,
   walk_completed_events,
+  walk_rescheduled_events,
   walk_scheduled_events,
   walks,
 } from "./db/schema";
@@ -24,6 +25,7 @@ import { problem } from "./problem";
 
 const HISTORY = {
   walk_scheduled_events,
+  walk_rescheduled_events,
   walk_completed_events,
   walk_cancelled_events,
 } as const;
@@ -37,6 +39,7 @@ export async function seedFixtures(d1: D1Database) {
   await db.batch([
     db.delete(walk_cancelled_events),
     db.delete(walk_completed_events),
+    db.delete(walk_rescheduled_events),
     db.delete(walk_scheduled_events),
     db.delete(outbox),
     db.delete(walks),

@@ -46,7 +46,7 @@ For Clerk locally, copy `.dev.vars.example` to `.dev.vars` with your
 
 1. `task features` - the pinned feature files, bound strictly by
    `steps/*.ts`, against a worker `scripts/with-worker.mjs` starts on a
-   fresh local D1 (54 scenarios).
+   fresh local D1 (85 scenarios).
 2. `task features:null` - the same suite against the spec toolchain's null
    service, which answers `200 {}` to everything; zero scenarios may pass.
 3. `task schemathesis` - schema fuzz of both OpenAPI surfaces against a
@@ -72,8 +72,9 @@ Every state change that promises an event writes the aggregate row and an
 `outbox` row in one D1 batch. A relay publishes unpublished rows to the
 `dog-walking-events` queue after the request (and every five minutes from
 a cron trigger, so a queue outage delays events but never loses them).
-The queue consumer writes `walk_scheduled_events`, `walk_completed_events`
-and `walk_cancelled_events` with `INSERT OR IGNORE` on the envelope id.
+The queue consumer writes `walk_scheduled_events`, `walk_rescheduled_events`,
+`walk_completed_events` and `walk_cancelled_events` with `INSERT OR IGNORE`
+on the envelope id.
 See the spec's `docs/adr-001-outbox.md`.
 
 ## Deploying

@@ -44,6 +44,7 @@ When(/^the walker adds a client with (.+) via createClient$/, async function (th
   const payload: Record<string, unknown> = { name: "Alice Ahmed", email: "alice@example.com" };
   if (problem === "a blank name") payload.name = "   ";
   else if (problem === "an email that is not an email address") payload.email = "not-an-email";
+  else if (problem === "an empty phone, address and notes") Object.assign(payload, { phone: "", address: "", notes: "" });
   else assert.fail(`unknown problem: ${problem}`);
   await this.call("POST", "/clients", payload);
 });

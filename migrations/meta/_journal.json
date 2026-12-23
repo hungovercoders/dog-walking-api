@@ -29,6 +29,13 @@
       "when": 1793461395716,
       "tag": "0003_numerous_sunspot",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "6",
+      "when": 1798046887741,
+      "tag": "0004_dizzy_chimera",
+      "breakpoints": true
     }
   ]
 }

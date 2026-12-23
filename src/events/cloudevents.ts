@@ -7,12 +7,14 @@ export const SOURCE = "/walks";
 
 export const CHANNELS = {
   scheduled: "walks.scheduled.v1",
+  rescheduled: "walks.rescheduled.v1",
   completed: "walks.completed.v1",
   cancelled: "walks.cancelled.v1",
 } as const;
 
 export const TYPES = {
   scheduled: `${ORG}.walks.scheduled.v1`,
+  rescheduled: `${ORG}.walks.rescheduled.v1`,
   completed: `${ORG}.walks.completed.v1`,
   cancelled: `${ORG}.walks.cancelled.v1`,
 } as const;
@@ -24,6 +26,8 @@ export type WalkScheduledData = {
   duration_minutes: number;
   dog_ids: string[];
 };
+
+export type WalkRescheduledData = WalkScheduledData & { previous_scheduled_at: string };
 
 export type WalkCompletedData = {
   walk_id: string;
@@ -56,6 +60,7 @@ export type Envelope<D> = {
 
 export type WalkEvent =
   | Envelope<WalkScheduledData>
+  | Envelope<WalkRescheduledData>
   | Envelope<WalkCompletedData>
   | Envelope<WalkCancelledData>;
 
