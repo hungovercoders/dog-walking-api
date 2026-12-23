@@ -19,7 +19,19 @@ app.onError((err, c) => {
 });
 app.notFound((c) => problem(c, 404, "not_found", `No route ${c.req.method} ${c.req.path}`));
 
+/** Liveness: the worker is running. Touches nothing else. */
 app.get("/healthz", (c) => c.json({ ok: true }));
+
+/** Readiness: the worker can also reach its database. The deploy calls this. */
+app.get("/readyz", async (c) => {
+  try {
+    await c.env.DB.prepare("SELECT 1 FROM walks LIMIT 1").all();
+    return c.json({ ok: true });
+  } catch (err) {
+    console.error("readyz: database check failed:", err);
+    return problem(c, 503, "database_unavailable", "The database cannot be reached.");
+  }
+});
 
 // The test harness exists only in test mode; elsewhere the paths do not exist.
 app.use("/__test/*", async (c, next) => {

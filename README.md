@@ -86,13 +86,33 @@ npx wrangler secret put CLERK_SECRET_KEY
 npx wrangler secret put CLERK_AUTHORIZED_PARTIES   # the web app's origin(s), comma-separated
 ```
 
-Then every push to `main` runs `.github/workflows/deploy.yml`: it creates
-the `dog-walking-events` and `dog-walking-events-dlq` queues if they are
-missing, applies migrations with `wrangler d1 migrations apply --remote`,
-then runs `wrangler deploy`.
+Then every push to `main` runs `.github/workflows/deploy.yml`. It first runs
+the whole of `ci.yml` on that commit, and stops there if anything fails.
+Otherwise it creates the `dog-walking-events` and `dog-walking-events-dlq`
+queues if they are missing, applies migrations with `wrangler d1 migrations
+apply --remote`, runs `wrangler deploy`, and calls `/readyz`, which queries
+D1. The run fails if that does not return 200. (`/healthz` only says the
+worker is up.)
+
 Repository secrets: `CLOUDFLARE_API_TOKEN` (Workers Scripts, D1 and
 Queues edit) and `CLOUDFLARE_ACCOUNT_ID`. Point the web app's
 `API_BASE_URL` at the deployed worker.
+
+### When a deploy goes wrong
+
+- **Code:** `npx wrangler rollback` returns to the previous version, or
+  `npx wrangler versions list` then `npx wrangler rollback <version-id>` to an
+  earlier one. It does not undo migrations.
+- **Data:** D1 Time Travel restores the whole database to a moment in the
+  last 30 days (7 on the free plan). Find the point with `npx wrangler d1
+  time-travel info dog-walking --timestamp=<RFC 3339 time>`, then run the
+  `restore` command it prints. Everything written since is lost, so prefer a
+  corrective migration when only some rows are wrong.
+
+Because migrations run before the new code and a rollback leaves them in
+place, every migration must also work with the previous version of the code:
+add tables and nullable columns, and drop or rename only in a later release,
+once nothing reads the old name.
 
 ## Changing the contract
 
