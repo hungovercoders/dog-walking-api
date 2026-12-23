@@ -50,3 +50,17 @@ Given("the walker has a cancelled walk for {string}", async function (this: ApiW
   await this.call("POST", `/walks/${walk.walk_id}/cancel`, { reason: "client_request" });
   this.expectStatus(200, "cancelling the walk");
 });
+
+/** "a phone of 33 characters": a field one character over its limit. */
+export const TOO_LONG = /^(?:an? )?([a-z_]+) of (\d+) characters$/;
+export function tooLong(problem: string): Record<string, string> {
+  const [, field, length] = TOO_LONG.exec(problem)!;
+  return { [field!]: ofLength(field!, Number(length)) };
+}
+
+export function ofLength(field: string, length: number): string {
+  if (field !== "email") return "x".repeat(length);
+  // A long address that is otherwise a proper one.
+  const domain = `@${"d".repeat(60)}.${"d".repeat(60)}.${"d".repeat(60)}.com`;
+  return "a".repeat(length - domain.length) + domain;
+}

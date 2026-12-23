@@ -1,8 +1,8 @@
 # Contract pins - each version is a spec repo release tag, each sha its commit.
 # Renovate bumps them; `task contracts:fetch` checks the shas out read-only.
 # clients
-version: clients/v1.3.0
-sha: e0132bf6914e1dd624eead7e01e3378b5c87a566
+version: clients/v2.0.0
+sha: e104612f82c8b339d6b1284e41e93fb435e5c0d9
 # walks
-version: walks/v1.3.0
-sha: e0132bf6914e1dd624eead7e01e3378b5c87a566
+version: walks/v2.0.0
+sha: e104612f82c8b339d6b1284e41e93fb435e5c0d9

@@ -39,8 +39,22 @@ When(/^the walker schedules a walk with (.+) via scheduleWalk$/, async function 
     await this.call("POST", `/dogs/${biscuit.dog_id}/archive`);
     this.expectStatus(200, "archiving the dog");
   } else if (problem === "a duration_minutes of 0") payload.duration_minutes = 0;
+  else if (problem === "a duration_minutes of 1441") payload.duration_minutes = 1441;
+  else if (problem === "21 dog_ids") payload.dog_ids = [biscuit.dog_id, ...Array.from({ length: 20 }, () => crypto.randomUUID())];
+  else if (problem === "notes of 4001 characters") payload.notes = "x".repeat(4001);
   else assert.fail(`unknown problem: ${problem}`);
   await this.call("POST", "/walks", payload);
+});
+
+When(
+  "the walker schedules a {int} minute walk for {string} with notes of {int} characters via scheduleWalk",
+  async function (this: ApiWorld, minutes: number, dog: string, length: number) {
+    await this.scheduleWalk([dog], { duration: minutes, notes: "é".repeat(length) });
+  },
+);
+
+Then("the walk carries those notes and duration_minutes {int}", function (this: ApiWorld, minutes: number) {
+  assert.deepEqual([this.last.body!.notes, this.last.body!.duration_minutes], [this.given.notes, minutes]);
 });
 
 Given("the walker scheduled a walk for {string}", async function (this: ApiWorld, dog: string) {

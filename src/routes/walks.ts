@@ -8,10 +8,11 @@ import { dogs, walks } from "../db/schema";
 import { nowIso, present, problem } from "../problem";
 import { parseBody } from "../validate";
 import { CHANNELS, TYPES, envelope } from "../events/cloudevents";
-import { outboxRow, relayOutbox } from "../events/outbox";
+import { outboxRow, relayLater } from "../events/outbox";
+import { LIMITS, notes, text } from "../limits";
 
 const STATUSES = ["scheduled", "in_progress", "completed", "cancelled"] as const;
-const REASONS = ["client_request", "walker_unavailable", "bad_weather", "dog_unwell"] as const;
+export const REASONS = ["client_request", "walker_unavailable", "bad_weather", "dog_unwell"] as const;
 
 /** How long after a start, completion or cancellation it can be undone. */
 const UNDO_MINUTES = 10;
@@ -20,25 +21,32 @@ const UNDO_MINUTES = 10;
 const MAX_PAGE = 100;
 
 const dateTime = z.iso.datetime({ offset: true, message: "must be an RFC 3339 date-time" });
-const dogIds = z.array(z.uuid("each dog_id must be a uuid")).min(1, "dog_ids needs at least one dog");
-const duration = z.int("duration_minutes must be a whole number").min(1, "duration_minutes must be at least 1");
+export const dogIds = z
+  .array(z.uuid("each dog_id must be a uuid"))
+  .min(1, "dog_ids needs at least one dog")
+  .max(LIMITS.dogs, `dog_ids can have at most ${LIMITS.dogs} dogs`);
+export const duration = z
+  .int("duration_minutes must be a whole number")
+  .min(1, "duration_minutes must be at least 1")
+  .max(LIMITS.duration, `duration_minutes must be at most ${LIMITS.duration}`);
+export const reason = z.enum(REASONS, { message: `reason must be one of ${REASONS.join(", ")}` });
+const completionNotes = text(LIMITS.notes);
+export const NOT_YOUR_DOGS = "every dog_id must be one of your dogs, and not an archived one";
 
 const ScheduleWalk = z.strictObject({
   scheduled_at: dateTime,
   duration_minutes: duration,
   dog_ids: dogIds,
-  notes: z.string().optional(),
+  notes: notes.optional(),
 });
-const UpdateWalk = ScheduleWalk.partial().extend({ completion_notes: z.string().optional() });
-const CompleteWalk = z.strictObject({ notes: z.string().optional(), completion_notes: z.string().optional() });
-const CancelWalk = z.strictObject({
-  reason: z.enum(REASONS, { message: `reason must be one of ${REASONS.join(", ")}` }),
-});
+const UpdateWalk = ScheduleWalk.partial().extend({ completion_notes: completionNotes.optional() });
+const CompleteWalk = z.strictObject({ notes: notes.optional(), completion_notes: completionNotes.optional() });
+const CancelWalk = z.strictObject({ reason });
 
 type WalkRow = typeof walks.$inferSelect;
 
 function toApi(row: WalkRow) {
-  const { walker_id: _w, last_event_id: _e, client_ids: _c, ...rest } = row;
+  const { walker_id: _w, last_event_id: _e, client_ids: _c, occurrence_date: _o, changed_alone: _a, ...rest } = row;
   return present({ ...rest, dog_ids: JSON.parse(row.dog_ids) as string[] });
 }
 
@@ -76,14 +84,14 @@ const dialect = new SQLiteSyncDialect();
 /** Every id in the JSON array `idsJson` is an unarchived dog of `walkerId`: one bound
  * parameter however many dogs, checked inside the statement that writes the
  * walk, so a dog removed or archived meanwhile cannot be booked. */
-function ownsAllDogs(walkerId: string, idsJson: string): SQL {
+export function ownsAllDogs(walkerId: string, idsJson: string): SQL {
   return sql`(SELECT count(*) FROM ${dogs} WHERE ${dogs.walker_id} = ${walkerId} AND ${dogs.archived_at} IS NULL
     AND ${dogs.dog_id} IN (SELECT value FROM json_each(${idsJson}))) = json_array_length(${idsJson})`;
 }
 
 /** The walk's client_ids for the dogs in `idsJson`, read in the statement that
  * writes them. A dog never moves between clients, so this stays right. */
-function clientsOf(idsJson: string): SQL<string> {
+export function clientsOf(idsJson: string): SQL<string> {
   return sql<string>`(SELECT json_group_array(DISTINCT ${dogs.client_id}) FROM ${dogs}
     WHERE ${dogs.dog_id} IN (SELECT value FROM json_each(${idsJson})))`;
 }
@@ -131,14 +139,6 @@ async function loadWalk(db: Database, walkerId: string, walkId: string) {
 
 function notFound(c: Context<AppEnv>) {
   return problem(c, 404, "walk_not_found", `No walk ${c.req.param("walk_id")}`);
-}
-
-function relayLater(c: Context<AppEnv>, db: Database) {
-  c.executionCtx.waitUntil(
-    relayOutbox(db, c.env.EVENTS, c.env.AUTH_MODE === "test").catch((err) =>
-      console.warn("outbox relay deferred:", err instanceof Error ? err.message : err),
-    ),
-  );
 }
 
 /** Apply a change that has an event and commit its event in one D1 batch.
@@ -299,6 +299,9 @@ export const walkRoutes = new Hono<AppEnv>()
     const row: WalkRow = {
       walk_id: crypto.randomUUID(),
       walker_id: walkerId,
+      series_id: null,
+      occurrence_date: null,
+      changed_alone: 0,
       scheduled_at: utc(body.value.scheduled_at),
       duration_minutes: body.value.duration_minutes,
       dog_ids: JSON.stringify(dogIds),
@@ -338,7 +341,7 @@ export const walkRoutes = new Hono<AppEnv>()
         )
         .bind(ob.event_id, ob.channel, ob.subject, ob.envelope, ob.created_at),
     ]);
-    if (!inserted?.meta.changes) return problem(c, 400, "invalid_walk", "every dog_id must be one of your dogs, and not an archived one");
+    if (!inserted?.meta.changes) return problem(c, 400, "invalid_walk", NOT_YOUR_DOGS);
     relayLater(c, db);
     return c.json(toApi(row), 201);
   })
@@ -367,6 +370,7 @@ export const walkRoutes = new Hono<AppEnv>()
       }
 
       const changes: Partial<WalkRow> = {};
+      if (amendsBooking && row.series_id) changes.changed_alone = 1;
       if (completion_notes !== undefined) changes.completion_notes = completion_notes || null;
       if (booking.notes !== undefined) changes.notes = booking.notes || null;
       const moved = movedBooking(row, booking);
@@ -389,7 +393,7 @@ export const walkRoutes = new Hono<AppEnv>()
         const after = await transition(c, db, row, { ...changes, ...moved }, CHANNELS.rescheduled, event, owned);
         if (after) return c.json(toApi(after));
         if (owned && !(await db.get<{ ok: number }>(sql`SELECT ${owned} AS ok`))?.ok) {
-          return problem(c, 400, "invalid_walk", "every dog_id must be one of your dogs, and not an archived one");
+          return problem(c, 400, "invalid_walk", NOT_YOUR_DOGS);
         }
         continue;
       }
